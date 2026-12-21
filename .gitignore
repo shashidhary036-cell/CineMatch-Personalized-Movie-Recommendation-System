@@ -1,0 +1,55 @@
+# Environment & secret files (keep .env.example templates tracked)
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+*.pem
+*.key
+*.secret
+
+# Python environments & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+backend/.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# SQLite databases & journals (auto-generated on startup; keep backend/data/.gitkeep)
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+backend/data/*.db
+
+# Node / Vite build & dependencies
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+build/
+.vite/
+*.log
+npm-debug.log*
+
+# Local screen recordings (excluded to keep repository lightweight)
+cinematch_walkthrough.mp4
+*.mp4
+
+# OS & Editor metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

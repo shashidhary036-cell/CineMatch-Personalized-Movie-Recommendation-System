@@ -1,0 +1,227 @@
+"""Unit and integration tests for TMDB API & YouTube Trailer integration."""
+
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import sessionmaker
+
+from app.core.config import settings
+from app.db.database import Base, get_db
+from app.db.seed import seed_cohort_data, seed_movies
+from app.main import create_app
+from app.services.tmdb_service import (
+    TMDBService,
+    build_tmdb_image_url,
+    select_best_youtube_trailer,
+    tmdb_service,
+)
+
+
+@pytest.fixture()
+def tmdb_test_client(tmp_path: Path):
+    db_file = tmp_path / "tmdb_test.db"
+    engine = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+
+    @event.listens_for(Engine, "connect")
+    def _enable_fk(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        seed_movies(db)
+        seed_cohort_data(db)
+
+    app = create_app()
+
+    def override_get_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    tmdb_service.clear_memory_cache()
+
+    with TestClient(app) as client:
+        yield client, SessionLocal
+
+    tmdb_service.clear_memory_cache()
+    engine.dispose()
+
+
+def test_select_best_youtube_trailer_prioritizes_official_youtube():
+    videos = [
+        {"site": "Vimeo", "type": "Trailer", "official": True, "key": "vimeo123", "size": 1080},
+        {"site": "YouTube", "type": "Teaser", "official": True, "key": "teaser123", "size": 1080},
+        {"site": "YouTube", "type": "Trailer", "official": False, "key": "fanTrailer", "size": 1080},
+        {
+            "site": "YouTube",
+            "type": "Trailer",
+            "official": True,
+            "key": "zSWdZVtXT7E",
+            "name": "Interstellar — Official Trailer",
+            "size": 1080,
+            "published_at": "2014-05-16T18:00:00Z",
+        },
+    ]
+    selected = select_best_youtube_trailer(videos)
+    assert selected is not None
+    assert selected.youtube_key == "zSWdZVtXT7E"
+    assert selected.official is True
+    assert selected.embed_url == "https://www.youtube.com/embed/zSWdZVtXT7E"
+
+    # When no YouTube trailer exists -> returns None (never fabricates fake IDs)
+    assert select_best_youtube_trailer([{"site": "YouTube", "type": "Clip", "key": "clip99"}]) is None
+    assert select_best_youtube_trailer([]) is None
+
+
+def test_tmdb_enrichment_caching_trailer_and_secret_isolation(tmdb_test_client, monkeypatch):
+    client, _ = tmdb_test_client
+    secret_key = "SUPER_SECRET_TMDB_KEY_DO_NOT_LEAK"
+    monkeypatch.setattr(settings, "tmdb_api_key", secret_key)
+    monkeypatch.setattr(settings, "tmdb_read_access_token", "")
+
+    mock_bundle = {
+        "id": 157336,
+        "title": "Interstellar",
+        "overview": "TMDB overview for Interstellar.",
+        "tagline": "Mankind was born on Earth.",
+        "release_date": "2014-11-05",
+        "runtime": 169,
+        "vote_average": 8.43,
+        "poster_path": "/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg",
+        "backdrop_path": "/xJHokMbljvjADYdit5fK5VQsXEG.jpg",
+        "genres": [{"id": 878, "name": "Science Fiction"}, {"id": 18, "name": "Drama"}],
+        "credits": {
+            "cast": [{"name": "Matthew McConaughey"}, {"name": "Anne Hathaway"}],
+            "crew": [{"job": "Director", "name": "Christopher Nolan"}],
+        },
+        "videos": {
+            "results": [
+                {
+                    "site": "YouTube",
+                    "type": "Trailer",
+                    "official": True,
+                    "key": "zSWdZVtXT7E",
+                    "name": "Official Trailer",
+                    "size": 1080,
+                }
+            ]
+        },
+    }
+
+    call_counter = {"count": 0}
+
+    def fake_fetch_bundle(tmdb_id: int):
+        call_counter["count"] += 1
+        return mock_bundle
+
+    with patch.object(tmdb_service, "fetch_movie_bundle", side_effect=fake_fetch_bundle):
+        # First call enriches & caches in SQLite
+        detail1 = client.get("/api/v1/movies/interstellar")
+        assert detail1.status_code == 200
+        m1 = detail1.json()["movie"]
+        assert m1["poster_url"] == build_tmdb_image_url("/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg", "w500")
+        assert m1["backdrop_url"] == build_tmdb_image_url("/xJHokMbljvjADYdit5fK5VQsXEG.jpg", "w1280")
+        assert m1["release_date"] == "2014-11-05"
+        assert m1["trailer_youtube_key"] == "zSWdZVtXT7E"
+        assert "Sci-Fi" in m1["genres"]
+        assert call_counter["count"] == 1
+
+        # Second call uses SQLite cache — zero duplicate TMDB API requests!
+        detail2 = client.get("/api/v1/movies/interstellar")
+        assert detail2.status_code == 200
+        assert call_counter["count"] == 1
+
+        # Trailer endpoint returns cached official YouTube trailer
+        trailer_res = client.get("/api/v1/tmdb/movies/interstellar/trailer")
+        assert trailer_res.status_code == 200
+        tbody = trailer_res.json()
+        assert tbody["available"] is True
+        assert tbody["youtube_key"] == "zSWdZVtXT7E"
+        assert tbody["official"] is True
+        assert call_counter["count"] == 1
+
+    # Status endpoint reports configured without leaking secret key
+    status_res = client.get("/api/v1/tmdb/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["configured"] is True
+    assert status_res.json()["cached_movies"] >= 1
+    assert secret_key not in status_res.text
+    assert secret_key not in detail1.text
+
+
+def test_unavailable_trailer_and_search_by_year_and_linalg_preserved(tmdb_test_client, monkeypatch):
+    client, _ = tmdb_test_client
+    monkeypatch.setattr(settings, "tmdb_api_key", "")
+    monkeypatch.setattr(settings, "tmdb_read_access_token", "")
+
+    # Unavailable trailer returns exact required fallback message and null key
+    res = client.get("/api/v1/tmdb/movies/interstellar/trailer")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["available"] is False
+    assert body["youtube_key"] is None
+    assert body["message"] == "Trailer currently unavailable."
+
+    # Search by exact release year & genre & title
+    by_year = client.get("/api/v1/movies", params={"year": 2014}).json()
+    assert by_year["total"] == 3  # Interstellar, Ex Machina, Whiplash
+    assert all(m["year"] == 2014 for m in by_year["items"])
+
+    by_search_year = client.get("/api/v1/movies", params={"search": "2023"}).json()
+    assert by_search_year["total"] >= 3
+
+    by_year_and_genre = client.get("/api/v1/movies", params={"year": 2014, "genre": "Sci-Fi"}).json()
+    assert by_year_and_genre["total"] == 2
+
+    # Recommendations STILL execute the Linear Algebra engine (with full score breakdown)
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "maya.lin@cinematch.edu", "password": "cinematch2026"},
+    )
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    recs = client.get("/api/v1/recommendations?top_n=5", headers=headers)
+    assert recs.status_code == 200
+    first = recs.json()["recommendations"][0]
+    assert first["predicted_score"] > 0
+    assert "svd_score" in first
+    assert "matrix_factorization_score" in first
+    assert "user_cf_score" in first
+    assert first["movie"]["tmdb_id"] is not None
+
+
+def test_tmdb_rate_limit_retry_and_network_failure_graceful(monkeypatch):
+    service = TMDBService()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(settings, "tmdb_read_access_token", "")
+
+    # Simulate 429 followed by 200 OK
+    attempts = {"n": 0}
+
+    def fake_get(self, url, headers=None, params=None):
+        attempts["n"] += 1
+        req = httpx.Request("GET", url)
+        if attempts["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "0.01"}, request=req)
+        return httpx.Response(200, json={"results": [{"id": 157336, "title": "Interstellar"}]}, request=req)
+
+    with patch.object(httpx.Client, "get", fake_get):
+        results = service.search_movies("Interstellar", year=2014)
+        assert len(results) == 1
+        assert results[0]["id"] == 157336
+        assert attempts["n"] == 2

@@ -1,0 +1,1 @@
+"""CineMatch backend application package."""

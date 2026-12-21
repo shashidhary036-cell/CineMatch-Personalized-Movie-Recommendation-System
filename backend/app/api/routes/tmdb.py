@@ -1,0 +1,168 @@
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.api.routes.movies import _resolve_movie_by_identifier
+from app.core.config import settings
+from app.db.database import get_db
+from app.models import Movie, User
+from app.schemas.tmdb import (
+    TMDBSearchItemOut,
+    TMDBSearchResponse,
+    TMDBStatusResponse,
+    TMDBSyncResponse,
+    TrailerResponse,
+)
+from app.services.tmdb_service import (
+    TMDBRateLimitError,
+    TMDBRequestError,
+    build_tmdb_image_url,
+    tmdb_service,
+)
+
+router = APIRouter(prefix="/tmdb", tags=["TMDB"])
+
+
+@router.get(
+    "/status",
+    response_model=TMDBStatusResponse,
+    summary="Check TMDB integration status without exposing credentials",
+)
+def get_tmdb_status(db: Session = Depends(get_db)) -> TMDBStatusResponse:
+    total_movies = db.scalar(select(func.count(Movie.id))) or 0
+    cached_movies = (
+        db.scalar(select(func.count(Movie.id)).where(Movie.tmdb_synced_at.is_not(None)))
+        or 0
+    )
+    return TMDBStatusResponse(
+        configured=tmdb_service.is_configured,
+        image_base_url=settings.tmdb_image_base_url,
+        cached_movies=cached_movies,
+        total_movies=total_movies,
+    )
+
+
+@router.get(
+    "/movies/{movie_identifier}/trailer",
+    response_model=TrailerResponse,
+    summary="Retrieve official YouTube trailer metadata for a movie via TMDB",
+)
+def get_movie_trailer(
+    movie_identifier: str,
+    refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+) -> TrailerResponse:
+    movie = _resolve_movie_by_identifier(db, movie_identifier)
+    if movie is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Movie not found.",
+        )
+
+    trailer = tmdb_service.get_trailer_for_movie(db, movie, force_refresh=refresh)
+    if trailer is None:
+        return TrailerResponse(
+            movie_id=movie.id,
+            title=movie.title,
+            available=False,
+            youtube_key=None,
+            embed_url=None,
+            name=None,
+            official=None,
+            message="Trailer currently unavailable.",
+        )
+
+    return TrailerResponse(
+        movie_id=movie.id,
+        title=movie.title,
+        available=True,
+        youtube_key=trailer.youtube_key,
+        embed_url=trailer.embed_url,
+        name=trailer.name,
+        official=trailer.official,
+        message="Official trailer available." if trailer.official else "Trailer available.",
+    )
+
+
+@router.post(
+    "/sync",
+    response_model=TMDBSyncResponse,
+    summary="Sync and cache TMDB metadata for catalog movies in SQLite",
+)
+def sync_catalog_with_tmdb(
+    force: bool = Query(default=False),
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TMDBSyncResponse:
+    movies = list(db.scalars(select(Movie).order_by(Movie.id)).all())
+    if not tmdb_service.is_configured:
+        return TMDBSyncResponse(
+            configured=False,
+            synced_count=0,
+            skipped_count=len(movies),
+            total_movies=len(movies),
+        )
+
+    synced = 0
+    skipped = 0
+    for movie in movies:
+        if tmdb_service.enrich_movie(db, movie, force=force):
+            synced += 1
+        else:
+            skipped += 1
+
+    return TMDBSyncResponse(
+        configured=True,
+        synced_count=synced,
+        skipped_count=skipped,
+        total_movies=len(movies),
+    )
+
+
+@router.get(
+    "/search",
+    response_model=TMDBSearchResponse,
+    summary="Search TMDB movies via the backend proxy",
+)
+def search_tmdb_movies(
+    query: str = Query(..., min_length=1, max_length=120),
+    year: int | None = Query(default=None, ge=1888, le=2100),
+) -> TMDBSearchResponse:
+    if not tmdb_service.is_configured:
+        return TMDBSearchResponse(query=query, configured=False, results=[])
+
+    try:
+        raw_results = tmdb_service.search_movies(query=query, year=year)
+    except TMDBRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except TMDBRequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    formatted: list[TMDBSearchItemOut] = []
+    for item in raw_results[:12]:
+        release = str(item.get("release_date") or "").strip() or None
+        parsed_year = (
+            int(release[:4]) if release and len(release) >= 4 and release[:4].isdigit() else None
+        )
+        vote = item.get("vote_average")
+        formatted.append(
+            TMDBSearchItemOut(
+                tmdb_id=int(item["id"]),
+                title=str(item.get("title") or "").strip(),
+                overview=str(item.get("overview") or "").strip(),
+                release_date=release,
+                year=parsed_year,
+                rating=round(float(vote), 1) if isinstance(vote, (int, float)) else None,
+                poster_url=build_tmdb_image_url(item.get("poster_path"), size="w342"),
+                backdrop_url=build_tmdb_image_url(item.get("backdrop_path"), size="w1280"),
+            )
+        )
+
+    return TMDBSearchResponse(query=query, configured=True, results=formatted)

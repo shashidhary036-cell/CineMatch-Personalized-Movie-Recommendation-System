@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Outfit", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-cinema-black: #07070d;
+  --color-cinema-charcoal: #0f1019;
+  --color-cinema-surface: #151624;
+  --color-cinema-elevated: #1c1e30;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #07070d;
+    color: #f1f5f9;
+    font-family: var(--font-sans);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  /* Custom subtle dark scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #090910;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #24263b;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3a3d5e;
+  }
+}
+
+@layer utilities {
+  .glass-panel {
+    background: linear-gradient(
+      145deg,
+      rgba(22, 23, 38, 0.78) 0%,
+      rgba(13, 14, 24, 0.68) 100%
+    );
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+  }
+
+  .glass-nav {
+    background: rgba(8, 8, 15, 0.78);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  }
+
+  .accent-gradient {
+    background: linear-gradient(135deg, #8b5cf6 0%, #3b82f6 100%);
+  }
+
+  .accent-gradient-text {
+    background: linear-gradient(135deg, #c4b5fd 0%, #93c5fd 55%, #60a5fa 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .cinema-glow {
+    box-shadow:
+      0 0 0 1px rgba(139, 92, 246, 0.18),
+      0 20px 50px -20px rgba(59, 130, 246, 0.35),
+      0 10px 30px -15px rgba(139, 92, 246, 0.3);
+  }
+
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+}

@@ -20,17 +20,20 @@ def create_app() -> FastAPI:
     application = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
-        debug=settings.debug,
+        debug=settings.debug and not settings.is_production,
         lifespan=lifespan,
     )
 
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins_list,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    cors_kwargs: dict = {
+        "allow_origins": settings.cors_origins_list,
+        "allow_credentials": True,
+        "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        "allow_headers": ["Authorization", "Content-Type", "Accept"],
+    }
+    if settings.cors_origin_regex.strip():
+        cors_kwargs["allow_origin_regex"] = settings.cors_origin_regex.strip()
+
+    application.add_middleware(CORSMiddleware, **cors_kwargs)
 
     application.include_router(api_router, prefix=settings.api_v1_prefix)
 

@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./data/cinematch.db"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: str = ""
 
     jwt_secret_key: str = "cinematch-local-dev-secret-key-2026-replace-in-prod-9f4c2a1b"
     jwt_algorithm: str = "HS256"
@@ -41,19 +42,33 @@ class Settings(BaseSettings):
     )
 
     @property
+    def is_production(self) -> bool:
+        """Return True when running in production environment."""
+        return self.environment.strip().lower() == "production"
+
+    @property
     def cors_origins_list(self) -> list[str]:
-        """Return parsed list of allowed CORS origins."""
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        """Return parsed list of allowed CORS origins without trailing slashes."""
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
 
     @property
     def resolved_database_url(self) -> str:
-        """Resolve relative SQLite paths against the backend root directory."""
+        """Normalize PostgreSQL URLs for psycopg v3 and resolve relative SQLite paths."""
+        raw = self.database_url.strip()
+        if raw.startswith("postgres://"):
+            return "postgresql+psycopg://" + raw[len("postgres://") :]
+        if raw.startswith("postgresql://"):
+            return "postgresql+psycopg://" + raw[len("postgresql://") :]
         prefix = "sqlite:///./"
-        if self.database_url.startswith(prefix):
-            relative_path = self.database_url[len(prefix) :]
+        if raw.startswith(prefix):
+            relative_path = raw[len(prefix) :]
             absolute_path = (BACKEND_DIR / relative_path).resolve()
             return f"sqlite:///{absolute_path.as_posix()}"
-        return self.database_url
+        return raw
 
     @property
     def tmdb_is_configured(self) -> bool:

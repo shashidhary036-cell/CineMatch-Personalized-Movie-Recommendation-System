@@ -5,7 +5,7 @@ export const TOKEN_STORAGE_KEY = "cinematch_access_token";
 
 export const apiClient = axios.create({
   baseURL: env.apiBaseUrl,
-  timeout: 12000,
+  timeout: 45000,
   headers: {
     "Content-Type": "application/json",
   },

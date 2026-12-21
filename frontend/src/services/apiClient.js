@@ -42,13 +42,25 @@ export function extractApiError(error, fallback = "Something went wrong.") {
   return error?.message || fallback;
 }
 
+const TMDB_IMAGE_URL_RE = /^https?:\/\/image\.tmdb\.org\/t\/p\/(w185|w342|w500|w780|w1280)\/([A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp))$/i;
+
+export function toProxiedTmdbImageUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const match = rawUrl.trim().match(TMDB_IMAGE_URL_RE);
+  if (!match) return rawUrl;
+  const [, size, filename] = match;
+  return `${env.apiBaseUrl}/tmdb/image/${size}/${filename}`;
+}
+
 export function normalizeMovie(movie) {
   if (!movie) return null;
+  const rawPoster = movie.poster_url ?? movie.posterUrl ?? null;
+  const rawBackdrop = movie.backdrop_url ?? movie.backdropUrl ?? null;
   return {
     ...movie,
     tmdbId: movie.tmdb_id ?? movie.tmdbId ?? null,
-    posterUrl: movie.poster_url ?? movie.posterUrl ?? null,
-    backdropUrl: movie.backdrop_url ?? movie.backdropUrl ?? null,
+    posterUrl: toProxiedTmdbImageUrl(rawPoster),
+    backdropUrl: toProxiedTmdbImageUrl(rawBackdrop),
     releaseDate: movie.release_date ?? movie.releaseDate ?? null,
     trailerYoutubeKey: movie.trailer_youtube_key ?? movie.trailerYoutubeKey ?? null,
     trailerName: movie.trailer_name ?? movie.trailerName ?? null,

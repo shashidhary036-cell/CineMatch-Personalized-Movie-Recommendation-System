@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from collections import OrderedDict
+import re
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -22,6 +26,83 @@ from app.services.tmdb_service import (
 )
 
 router = APIRouter(prefix="/tmdb", tags=["TMDB"])
+
+ALLOWED_IMAGE_SIZES = {"w185", "w342", "w500", "w780", "w1280"}
+SAFE_IMAGE_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$", re.IGNORECASE)
+_IMAGE_CACHE: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+_IMAGE_CACHE_MAX_ITEMS = 96
+
+
+def _fetch_tmdb_image_bytes(target_url: str) -> tuple[bytes, str]:
+    """Download raw image bytes and content type from TMDB's image CDN."""
+    try:
+        with httpx.Client(timeout=settings.tmdb_request_timeout_seconds, follow_redirects=True) as client:
+            upstream = client.get(target_url)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to reach TMDB image CDN.",
+        ) from exc
+
+    if upstream.status_code != 200 or not upstream.content:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND
+            if upstream.status_code == 404
+            else status.HTTP_502_BAD_GATEWAY,
+            detail="TMDB image unavailable.",
+        )
+
+    media_type = (upstream.headers.get("content-type") or "image/jpeg").split(";")[0].strip()
+    if not media_type.startswith("image/"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unexpected upstream content type.",
+        )
+    return upstream.content, media_type
+
+
+@router.get(
+    "/image/{size}/{filename}",
+    summary="Cached TMDB poster and backdrop image proxy for ISP-resilient delivery",
+)
+def proxy_tmdb_image(size: str, filename: str) -> Response:
+    """Fetch and cache TMDB poster/backdrop images server-side so browsers on ISP-restricted networks load posters reliably."""
+    if size not in ALLOWED_IMAGE_SIZES or not SAFE_IMAGE_FILENAME_RE.fullmatch(filename):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid TMDB image size or filename.",
+        )
+
+    cache_key = f"{size}/{filename}"
+    cached = _IMAGE_CACHE.get(cache_key)
+    if cached is not None:
+        _IMAGE_CACHE.move_to_end(cache_key)
+        content, media_type = cached
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "public, max-age=604800, immutable",
+                "X-CineMatch-Image-Cache": "HIT",
+            },
+        )
+
+    base = settings.tmdb_image_base_url.rstrip("/")
+    content, media_type = _fetch_tmdb_image_bytes(f"{base}/{size}/{filename}")
+
+    _IMAGE_CACHE[cache_key] = (content, media_type)
+    _IMAGE_CACHE.move_to_end(cache_key)
+    while len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX_ITEMS:
+        _IMAGE_CACHE.popitem(last=False)
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "public, max-age=604800, immutable",
+            "X-CineMatch-Image-Cache": "MISS",
+        },
+    )
 
 
 @router.get(

@@ -119,7 +119,9 @@ function resolveSizedPosterUrl(posterUrl, size) {
   if (!posterUrl) return null;
   if (size === "lg") return posterUrl;
   // Use lighter TMDB w342 thumbnails for movie card grids while keeping w500 for details
-  return posterUrl.replace("/t/p/w500/", "/t/p/w342/");
+  return posterUrl
+    .replace("/t/p/w500/", "/t/p/w342/")
+    .replace("/tmdb/image/w500/", "/tmdb/image/w342/");
 }
 
 export default function MoviePoster({

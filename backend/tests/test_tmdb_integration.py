@@ -225,3 +225,37 @@ def test_tmdb_rate_limit_retry_and_network_failure_graceful(monkeypatch):
         assert len(results) == 1
         assert results[0]["id"] == 157336
         assert attempts["n"] == 2
+
+
+def test_tmdb_image_proxy_validation_and_caching(tmdb_test_client, monkeypatch):
+    from app.api.routes import tmdb as tmdb_routes
+
+    client, _ = tmdb_test_client
+    tmdb_routes._IMAGE_CACHE.clear()
+
+    # Reject disallowed size & unsafe filename (SSRF protection)
+    assert client.get("/api/v1/tmdb/image/original/poster.jpg").status_code == 400
+    assert client.get("/api/v1/tmdb/image/w342/bad..file.jpg").status_code == 400
+
+    fake_jpeg = b"\xff\xd8\xff\xe0FAKEJPEGDATA"
+    calls = {"count": 0}
+
+    def fake_fetch(url: str) -> tuple[bytes, str]:
+        calls["count"] += 1
+        assert url.endswith("/w342/sample_poster_123.jpg")
+        return fake_jpeg, "image/jpeg"
+
+    monkeypatch.setattr(tmdb_routes, "_fetch_tmdb_image_bytes", fake_fetch)
+
+    r1 = client.get("/api/v1/tmdb/image/w342/sample_poster_123.jpg")
+    assert r1.status_code == 200
+    assert r1.content == fake_jpeg
+    assert r1.headers["x-cinematch-image-cache"] == "MISS"
+    assert "max-age=604800" in r1.headers["cache-control"]
+
+    # Second request hits in-memory cache without another upstream fetch
+    r2 = client.get("/api/v1/tmdb/image/w342/sample_poster_123.jpg")
+    assert r2.status_code == 200
+    assert r2.content == fake_jpeg
+    assert r2.headers["x-cinematch-image-cache"] == "HIT"
+    assert calls["count"] == 1

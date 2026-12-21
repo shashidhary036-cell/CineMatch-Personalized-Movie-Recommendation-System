@@ -31,7 +31,7 @@ services:
       - key: JWT_ACCESS_TOKEN_EXPIRE_MINUTES
         value: "1440"
       - key: CORS_ORIGINS
-        sync: false
+        value: https://cinematch-web-lilac.vercel.app
       - key: TMDB_API_KEY
         sync: false
       - key: TMDB_CACHE_TTL_HOURS

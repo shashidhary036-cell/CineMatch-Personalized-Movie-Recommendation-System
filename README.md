@@ -268,7 +268,7 @@ npm run dev
 
 Open the application at **`http://127.0.0.1:5173`**.
 
-> **Demo Account (Seeded Locally):** Email `maya@cinematch.ai` | Password `cinematch123` (or register any new account to test cold-start personalization immediately).
+> **Demo Account (Seeded Locally):** Email `maya.lin@cinematch.edu` | Password `cinematch2026` (or register any new account to test cold-start personalization immediately).
 
 ---
 

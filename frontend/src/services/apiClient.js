@@ -236,6 +236,26 @@ export const tmdbApi = {
     const { data } = await apiClient.get("/tmdb/search", {
       params: { query, ...(year ? { year } : {}) },
     });
+    return {
+      ...data,
+      results: (data.results || []).map((item) => ({
+        ...item,
+        posterUrl: toProxiedTmdbImageUrl(item.poster_url),
+        backdropUrl: toProxiedTmdbImageUrl(item.backdrop_url),
+      })),
+    };
+  },
+  async importMovie(tmdbId) {
+    const { data } = await apiClient.post(`/tmdb/import/${tmdbId}`);
+    return {
+      created: Boolean(data.created),
+      movie: normalizeMovie(data.movie),
+    };
+  },
+  async importCatalog(targetCount = 200) {
+    const { data } = await apiClient.post("/tmdb/import-catalog", null, {
+      params: { target_count: targetCount },
+    });
     return data;
   },
 };

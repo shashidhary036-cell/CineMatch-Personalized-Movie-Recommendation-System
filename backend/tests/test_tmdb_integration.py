@@ -340,3 +340,81 @@ def test_tmdb_catalog_import_and_lazy_detail_enrichment(tmdb_test_client, monkey
     assert movie["runtime"] == "142 min"
     assert "Rebecca Ferguson" in movie["cast"]
     assert movie["trailer_youtube_key"] == "xyz987654"
+
+
+def test_tmdb_single_movie_import_and_search_flags(tmdb_test_client, monkeypatch):
+    from app.services.tmdb_service import tmdb_service
+
+    client, _ = tmdb_test_client
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(settings, "tmdb_read_access_token", "")
+
+    fake_bundle = {
+        "id": 777123,
+        "title": "Tenet",
+        "overview": "Armed with only one word, Tenet, a protagonist fights for survival.",
+        "tagline": "Time runs out.",
+        "release_date": "2020-08-22",
+        "runtime": 150,
+        "vote_average": 7.2,
+        "poster_path": "/tenet.jpg",
+        "backdrop_path": "/tenet_bg.jpg",
+        "original_language": "en",
+        "genres": [{"id": 28, "name": "Action"}, {"id": 878, "name": "Science Fiction"}],
+        "credits": {
+            "cast": [{"name": "John David Washington"}, {"name": "Robert Pattinson"}],
+            "crew": [{"job": "Director", "name": "Christopher Nolan"}],
+        },
+        "videos": {
+            "results": [
+                {"site": "YouTube", "type": "Trailer", "official": True, "key": "L3pk_TBkihU", "name": "Official Trailer"}
+            ]
+        },
+    }
+    monkeypatch.setattr(tmdb_service, "fetch_movie_bundle", lambda tid: fake_bundle)
+    monkeypatch.setattr(
+        tmdb_service,
+        "search_movies",
+        lambda query, year=None, page=1: [
+            {
+                "id": 777123,
+                "title": "Tenet",
+                "overview": fake_bundle["overview"],
+                "release_date": "2020-08-22",
+                "vote_average": 7.2,
+                "poster_path": "/tenet.jpg",
+                "backdrop_path": "/tenet_bg.jpg",
+            }
+        ],
+    )
+
+    # Before import: search marks already_in_catalog=False
+    s1 = client.get("/api/v1/tmdb/search?query=Tenet")
+    assert s1.status_code == 200
+    assert s1.json()["results"][0]["already_in_catalog"] is False
+
+    # Import requires authentication
+    assert client.post("/api/v1/tmdb/import/777123").status_code == 401
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "maya.lin@cinematch.edu", "password": "cinematch2026"},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    imp1 = client.post("/api/v1/tmdb/import/777123", headers=headers)
+    assert imp1.status_code == 200
+    assert imp1.json()["created"] is True
+    assert imp1.json()["movie"]["title"] == "Tenet"
+    assert imp1.json()["movie"]["trailer_youtube_key"] == "L3pk_TBkihU"
+
+    # Repeat import is idempotent (created=False)
+    imp2 = client.post("/api/v1/tmdb/import/777123", headers=headers)
+    assert imp2.status_code == 200
+    assert imp2.json()["created"] is False
+
+    # After import: search marks already_in_catalog=True with local_slug
+    s2 = client.get("/api/v1/tmdb/search?query=Tenet")
+    assert s2.status_code == 200
+    assert s2.json()["results"][0]["already_in_catalog"] is True
+    assert s2.json()["results"][0]["local_slug"] == "tenet"

@@ -1,5 +1,7 @@
 from pydantic import BaseModel
 
+from app.schemas.movie import MovieOut
+
 
 class TMDBStatusResponse(BaseModel):
     configured: bool
@@ -42,9 +44,16 @@ class TMDBSearchItemOut(BaseModel):
     rating: float | None = None
     poster_url: str | None = None
     backdrop_url: str | None = None
+    already_in_catalog: bool = False
+    local_slug: str | None = None
 
 
 class TMDBSearchResponse(BaseModel):
     query: str
     configured: bool
     results: list[TMDBSearchItemOut]
+
+
+class TMDBImportSingleResponse(BaseModel):
+    created: bool
+    movie: MovieOut

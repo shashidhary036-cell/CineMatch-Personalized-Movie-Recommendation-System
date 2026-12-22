@@ -11,8 +11,10 @@ from app.api.routes.movies import _resolve_movie_by_identifier
 from app.core.config import settings
 from app.db.database import get_db
 from app.models import Movie, User
+from app.schemas.movie import MovieOut
 from app.schemas.tmdb import (
     TMDBImportCatalogResponse,
+    TMDBImportSingleResponse,
     TMDBSearchItemOut,
     TMDBSearchResponse,
     TMDBStatusResponse,
@@ -233,6 +235,41 @@ def import_tmdb_catalog(
     )
 
 
+@router.post(
+    "/import/{tmdb_id}",
+    response_model=TMDBImportSingleResponse,
+    summary="Import a single movie from TMDB into the CineMatch catalog by TMDB ID",
+)
+def import_single_tmdb_movie(
+    tmdb_id: int,
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TMDBImportSingleResponse:
+    if not tmdb_service.is_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TMDB API credentials are not configured on the backend.",
+        )
+
+    try:
+        movie, created = tmdb_service.import_single_movie_by_tmdb_id(db=db, tmdb_id=tmdb_id)
+    except TMDBRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except TMDBRequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return TMDBImportSingleResponse(
+        created=created,
+        movie=MovieOut.model_validate(movie),
+    )
+
+
 @router.get(
     "/search",
     response_model=TMDBSearchResponse,
@@ -241,6 +278,7 @@ def import_tmdb_catalog(
 def search_tmdb_movies(
     query: str = Query(..., min_length=1, max_length=120),
     year: int | None = Query(default=None, ge=1888, le=2100),
+    db: Session = Depends(get_db),
 ) -> TMDBSearchResponse:
     if not tmdb_service.is_configured:
         return TMDBSearchResponse(query=query, configured=False, results=[])
@@ -258,16 +296,23 @@ def search_tmdb_movies(
             detail=str(exc),
         ) from exc
 
+    existing_rows = db.execute(
+        select(Movie.tmdb_id, Movie.slug).where(Movie.tmdb_id.is_not(None))
+    ).all()
+    existing_by_tmdb_id = {int(tid): slug for tid, slug in existing_rows}
+
     formatted: list[TMDBSearchItemOut] = []
     for item in raw_results[:12]:
+        tid = int(item["id"])
         release = str(item.get("release_date") or "").strip() or None
         parsed_year = (
             int(release[:4]) if release and len(release) >= 4 and release[:4].isdigit() else None
         )
         vote = item.get("vote_average")
+        local_slug = existing_by_tmdb_id.get(tid)
         formatted.append(
             TMDBSearchItemOut(
-                tmdb_id=int(item["id"]),
+                tmdb_id=tid,
                 title=str(item.get("title") or "").strip(),
                 overview=str(item.get("overview") or "").strip(),
                 release_date=release,
@@ -275,6 +320,8 @@ def search_tmdb_movies(
                 rating=round(float(vote), 1) if isinstance(vote, (int, float)) else None,
                 poster_url=build_tmdb_image_url(item.get("poster_path"), size="w342"),
                 backdrop_url=build_tmdb_image_url(item.get("backdrop_path"), size="w1280"),
+                already_in_catalog=local_slug is not None,
+                local_slug=local_slug,
             )
         )
 

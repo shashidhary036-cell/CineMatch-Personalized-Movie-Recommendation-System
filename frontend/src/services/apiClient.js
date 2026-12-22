@@ -200,6 +200,25 @@ export const watchlistApi = {
   },
 };
 
+export const watchedApi = {
+  async list() {
+    const { data } = await apiClient.get("/watched");
+    return {
+      total: data.total ?? 0,
+      items: (data.items || []).map((item) => ({
+        ...item,
+        movie: normalizeMovie(item.movie),
+      })),
+    };
+  },
+  async mark(movieId) {
+    const { data } = await apiClient.post("/watched", { movie_id: movieId });
+    return { ...data, movie: normalizeMovie(data.movie) };
+  },
+  async unmark(movieId) {
+    await apiClient.delete(`/watched/${movieId}`);
+  },
+};
 
 export const recommendationsApi = {
   async get(params = {}) {
@@ -210,6 +229,15 @@ export const recommendationsApi = {
         ...item,
         movie: normalizeMovie(item.movie),
       })),
+    };
+  },
+  async getHistory(limit = 10) {
+    const { data } = await apiClient.get("/recommendations/history", {
+      params: { limit },
+    });
+    return {
+      total: data.total ?? 0,
+      items: data.items || [],
     };
   },
 };

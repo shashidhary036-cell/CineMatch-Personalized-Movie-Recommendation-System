@@ -431,3 +431,63 @@ def test_live_recommendations_and_math_analysis_recalculation(test_env):
     assert after_body["rating_matrix"]["observed_count"] == obs_before + 2
     assert len(after_body["cosine_similarity"]["neighbors"]) == 5
     assert any(n["similarity"] > 0.0 for n in after_body["cosine_similarity"]["neighbors"])
+
+
+def test_watched_movies_and_recommendation_history_flow(test_env):
+    client, _ = test_env
+
+    # Register fresh user
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Watched History Tester",
+            "email": "watched.tester@cinematch.edu",
+            "password": "WatchPass2026!",
+            "favorite_genre": "Sci-Fi",
+        },
+    )
+    assert reg.status_code == 201
+    headers = _auth_header(reg.json()["access_token"])
+
+    movies = client.get("/api/v1/movies").json()["items"]
+    by_slug = {m["slug"]: m["id"] for m in movies}
+
+    # 1. Mark Inception as watched manually -> persisted & excluded from recommendations
+    w1 = client.post("/api/v1/watched", headers=headers, json={"movie_id": by_slug["inception"]})
+    assert w1.status_code == 201
+    w_list = client.get("/api/v1/watched", headers=headers)
+    assert w_list.status_code == 200
+    assert w_list.json()["total"] == 1
+
+    rec1 = client.get("/api/v1/recommendations?top_n=8", headers=headers)
+    assert rec1.status_code == 200
+    rec1_ids = {r["movie"]["id"] for r in rec1.json()["recommendations"]}
+    assert by_slug["inception"] not in rec1_ids
+
+    # 2. Rating Interstellar automatically marks it as watched too
+    r_save = client.post(
+        "/api/v1/ratings",
+        headers=headers,
+        json={"movie_id": by_slug["interstellar"], "score": 5, "note": "Masterpiece"},
+    )
+    assert r_save.status_code == 201
+    w_list2 = client.get("/api/v1/watched", headers=headers).json()
+    assert w_list2["total"] == 2
+
+    # 3. Fetch updated recommendations -> new history snapshot persisted (deduplicated on repeat)
+    rec2 = client.get("/api/v1/recommendations?top_n=8", headers=headers)
+    assert rec2.status_code == 200
+    assert rec2.json()["status"] == "single_rating"
+    # Repeat identical request should not duplicate history
+    assert client.get("/api/v1/recommendations?top_n=8", headers=headers).status_code == 200
+
+    hist = client.get("/api/v1/recommendations/history", headers=headers)
+    assert hist.status_code == 200
+    hist_body = hist.json()
+    assert hist_body["total"] == 2
+    assert hist_body["items"][0]["status"] == "single_rating"
+    assert hist_body["items"][1]["status"] == "cold_start"
+
+    # 4. Unmark watched movie works cleanly
+    assert client.delete(f"/api/v1/watched/{by_slug['inception']}", headers=headers).status_code == 204
+    assert client.get("/api/v1/watched", headers=headers).json()["total"] == 1

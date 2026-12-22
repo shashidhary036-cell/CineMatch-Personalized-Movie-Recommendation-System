@@ -30,7 +30,7 @@ from app.math_engine import (
     fit_matrix_factorization,
     generate_recommendations,
 )
-from app.models import Movie, Rating, User, UserPreference, WatchlistItem
+from app.models import Movie, Rating, RecommendationHistory, User, UserPreference, WatchedMovie, WatchlistItem
 
 _CACHE_LOCK = threading.Lock()
 _REC_CACHE: OrderedDict[tuple[Any, ...], RecommendationOutput] = OrderedDict()
@@ -89,6 +89,9 @@ def get_dataset_fingerprint(db: Session) -> tuple[Any, ...]:
     wl_count, max_wl_ts = db.execute(
         select(func.count(WatchlistItem.id), func.max(WatchlistItem.added_at))
     ).one()
+    watched_count, max_watched_ts = db.execute(
+        select(func.count(WatchedMovie.id), func.max(WatchedMovie.watched_at))
+    ).one()
 
     return (
         bind_url,
@@ -103,39 +106,85 @@ def get_dataset_fingerprint(db: Session) -> tuple[Any, ...]:
         max_pref_ts.isoformat() if max_pref_ts is not None else "",
         int(wl_count or 0),
         max_wl_ts.isoformat() if max_wl_ts is not None else "",
+        int(watched_count or 0),
+        max_watched_ts.isoformat() if max_watched_ts is not None else "",
     )
 
 
 def load_dataset_from_db(
     db: Session,
 ) -> tuple[list[User], list[Movie], list[tuple[int, int, float]], list[UserPreferenceInput]]:
-    """Fetch Users, Movies, Ratings, UserPreferences, and Watchlist interactions from the database."""
+    """Fetch Users, Movies, Ratings, UserPreferences, Watchlist, and Watched interactions from the database."""
     users = list(db.scalars(select(User).order_by(User.id)).all())
     movies = list(db.scalars(select(Movie).order_by(Movie.id)).all())
     rating_rows = list(db.execute(select(Rating.user_id, Rating.movie_id, Rating.score)).all())
     pref_rows = list(db.scalars(select(UserPreference)).all())
     watchlist_rows = list(db.execute(select(WatchlistItem.user_id, WatchlistItem.movie_id)).all())
+    watched_rows = list(db.execute(select(WatchedMovie.user_id, WatchedMovie.movie_id)).all())
 
     ratings = [(int(u), int(m), float(s)) for u, m, s in rating_rows]
     wl_by_user: dict[int, list[int]] = {}
     for uid, mid in watchlist_rows:
         wl_by_user.setdefault(int(uid), []).append(int(mid))
+    watched_by_user: dict[int, list[int]] = {}
+    for uid, mid in watched_rows:
+        watched_by_user.setdefault(int(uid), []).append(int(mid))
 
     pref_by_user = {p.user_id: p for p in pref_rows}
     preferences: list[UserPreferenceInput] = []
     for u in users:
         p = pref_by_user.get(u.id)
         wl_ids = wl_by_user.get(u.id, [])
-        if p is not None or wl_ids:
+        wt_ids = watched_by_user.get(u.id, [])
+        if p is not None or wl_ids or wt_ids:
             preferences.append(
                 UserPreferenceInput(
                     user_id=u.id,
                     selected_genres=list(p.selected_genres or []) if p is not None else [],
                     genre_weights=dict(p.genre_weights or {}) if p is not None else {},
                     watchlist_movie_ids=wl_ids,
+                    watched_movie_ids=wt_ids,
                 )
             )
     return users, movies, ratings, preferences
+
+
+def record_recommendation_history(
+    db: Session,
+    user_id: int,
+    status_str: str,
+    user_rating_count: int,
+    weights_used: dict[str, float],
+    snapshot_items: list[dict[str, Any]],
+) -> None:
+    """Persist a deduplicated snapshot of a user's personalized recommendations."""
+    if not snapshot_items:
+        return
+    latest = db.scalar(
+        select(RecommendationHistory)
+        .where(RecommendationHistory.user_id == user_id)
+        .order_by(RecommendationHistory.created_at.desc(), RecommendationHistory.id.desc())
+        .limit(1)
+    )
+    new_sig = (status_str, user_rating_count, [int(it["movie_id"]) for it in snapshot_items[:5]])
+    if latest is not None:
+        old_sig = (
+            latest.status,
+            latest.user_rating_count,
+            [int(it.get("movie_id", 0)) for it in (latest.items or [])[:5]],
+        )
+        if old_sig == new_sig:
+            return
+
+    entry = RecommendationHistory(
+        user_id=user_id,
+        status=status_str,
+        user_rating_count=user_rating_count,
+        weights_used=dict(weights_used or {}),
+        items=snapshot_items[:8],
+    )
+    db.add(entry)
+    db.commit()
 
 
 def get_recommendations_for_user(

@@ -9,6 +9,7 @@ import {
   ratingsApi,
   recommendationsApi,
   usersApi,
+  watchedApi,
   watchlistApi,
 } from "../services/apiClient";
 
@@ -43,6 +44,7 @@ export function CineMatchProvider({ children }) {
   const [moviesError, setMoviesError] = useState(null);
 
   const [watchlistItems, setWatchlistItems] = useState([]);
+  const [watchedItems, setWatchedItems] = useState([]);
   const [ratingItems, setRatingItems] = useState([]);
   const [ratingSummary, setRatingSummary] = useState({
     total_rated: 0,
@@ -52,6 +54,7 @@ export function CineMatchProvider({ children }) {
   const [preferences, setPreferences] = useState(EMPTY_PREFERENCES);
 
   const [recommendationsState, setRecommendationsState] = useState(EMPTY_RECOMMENDATIONS);
+  const [recommendationHistory, setRecommendationHistory] = useState([]);
   const [recommendationsLoading, setRecommendationsLoading] = useState(false);
   const [mathRevision, setMathRevision] = useState(0);
 
@@ -72,10 +75,12 @@ export function CineMatchProvider({ children }) {
     setToken(null);
     setUser(null);
     setWatchlistItems([]);
+    setWatchedItems([]);
     setRatingItems([]);
     setRatingSummary({ total_rated: 0, average_score: null, five_star_count: 0 });
     setPreferences(EMPTY_PREFERENCES);
     setRecommendationsState(EMPTY_RECOMMENDATIONS);
+    setRecommendationHistory([]);
   }, []);
 
   const refreshMovies = useCallback(async () => {
@@ -92,28 +97,40 @@ export function CineMatchProvider({ children }) {
     }
   }, []);
 
+  const refreshRecommendationHistory = useCallback(async () => {
+    try {
+      const hist = await recommendationsApi.getHistory(12);
+      setRecommendationHistory(hist.items || []);
+    } catch {
+      // Keep existing history if backend temporarily unreachable
+    }
+  }, []);
+
   const refreshRecommendations = useCallback(async () => {
     setRecommendationsLoading(true);
     try {
       const data = await recommendationsApi.get({ top_n: 8 });
       setRecommendationsState(data);
+      await refreshRecommendationHistory();
     } catch {
       // Leave previous state intact if backend temporarily unreachable
     } finally {
       setRecommendationsLoading(false);
     }
-  }, []);
+  }, [refreshRecommendationHistory]);
 
   const hydrateUserData = useCallback(async () => {
-    const [profile, wl, rt, pref, recs] = await Promise.all([
+    const [profile, wl, wt, rt, pref, recs] = await Promise.all([
       usersApi.getMe(),
       watchlistApi.list(),
+      watchedApi.list().catch(() => ({ items: [], total: 0 })),
       ratingsApi.list(),
       preferencesApi.get(),
       recommendationsApi.get({ top_n: 8 }),
     ]);
     setUser(profile);
     setWatchlistItems(wl.items);
+    setWatchedItems(wt.items);
     setRatingItems(rt.items);
     setRatingSummary({
       total_rated: rt.total_rated,
@@ -129,8 +146,9 @@ export function CineMatchProvider({ children }) {
       },
     });
     setRecommendationsState(recs);
+    refreshRecommendationHistory();
     setMathRevision((prev) => prev + 1);
-  }, []);
+  }, [refreshRecommendationHistory]);
 
   useEffect(() => {
     refreshMovies();
@@ -234,9 +252,40 @@ export function CineMatchProvider({ children }) {
         prev ? { ...prev, watchlist_count: prev.watchlist_count + 1 } : prev
       );
       showToast(`Added ${movieTitle || "movie"} to Watchlist`);
+      refreshRecommendations();
       return true;
     },
-    [user, watchlistItems, showToast]
+    [user, watchlistItems, showToast, refreshRecommendations]
+  );
+
+  const isWatched = useCallback(
+    (movieId) => watchedItems.some((item) => item.movie_id === movieId),
+    [watchedItems]
+  );
+
+  const toggleWatched = useCallback(
+    async (movieId, movieTitle) => {
+      if (!user) {
+        showToast("Please sign in to track watched movies", "warn");
+        return false;
+      }
+      const exists = watchedItems.some((item) => item.movie_id === movieId);
+      if (exists) {
+        await watchedApi.unmark(movieId);
+        setWatchedItems((prev) => prev.filter((item) => item.movie_id !== movieId));
+        showToast(`Removed ${movieTitle || "movie"} from Watched history`);
+        await refreshRecommendations();
+        setMathRevision((prev) => prev + 1);
+        return false;
+      }
+      const added = await watchedApi.mark(movieId);
+      setWatchedItems((prev) => [added, ...prev]);
+      showToast(`Marked ${movieTitle || "movie"} as Watched — recommendations updated`);
+      await refreshRecommendations();
+      setMathRevision((prev) => prev + 1);
+      return true;
+    },
+    [user, watchedItems, showToast, refreshRecommendations]
   );
 
   const userRatingsMap = useMemo(() => {
@@ -247,8 +296,12 @@ export function CineMatchProvider({ children }) {
   }, [ratingItems]);
 
   const refreshRatingsAndMath = useCallback(async () => {
-    const rt = await ratingsApi.list();
+    const [rt, wt] = await Promise.all([
+      ratingsApi.list(),
+      watchedApi.list().catch(() => ({ items: [] })),
+    ]);
     setRatingItems(rt.items);
+    setWatchedItems(wt.items || []);
     setRatingSummary({
       total_rated: rt.total_rated,
       average_score: rt.average_score,
@@ -325,13 +378,16 @@ export function CineMatchProvider({ children }) {
       moviesError,
       refreshMovies,
       watchlistItems,
+      watchedItems,
       ratingItems,
       ratingSummary,
       userRatings: userRatingsMap,
       preferences,
       recommendationsState,
+      recommendationHistory,
       recommendationsLoading,
       refreshRecommendations,
+      refreshRecommendationHistory,
       mathRevision,
       toast,
       showToast,
@@ -341,6 +397,8 @@ export function CineMatchProvider({ children }) {
       updateProfile,
       toggleWatchlist,
       isInWatchlist,
+      toggleWatched,
+      isWatched,
       setMovieRating,
       removeMovieRating,
       updatePreferences,
@@ -354,13 +412,16 @@ export function CineMatchProvider({ children }) {
       moviesError,
       refreshMovies,
       watchlistItems,
+      watchedItems,
       ratingItems,
       ratingSummary,
       userRatingsMap,
       preferences,
       recommendationsState,
+      recommendationHistory,
       recommendationsLoading,
       refreshRecommendations,
+      refreshRecommendationHistory,
       mathRevision,
       toast,
       showToast,
@@ -370,6 +431,8 @@ export function CineMatchProvider({ children }) {
       updateProfile,
       toggleWatchlist,
       isInWatchlist,
+      toggleWatched,
+      isWatched,
       setMovieRating,
       removeMovieRating,
       updatePreferences,

@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict
 
 from app.schemas.movie import MovieOut
 
@@ -21,6 +23,30 @@ class RecommendationResponse(BaseModel):
     user_rating_count: int
     weights_used: dict[str, float]
     recommendations: list[RecommendationItemOut]
+
+
+class RecommendationHistoryMovieOut(BaseModel):
+    movie_id: int
+    slug: str
+    title: str
+    predicted_score: float
+    reasons: list[str] = []
+
+
+class RecommendationHistoryEntryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    status: str
+    user_rating_count: int
+    weights_used: dict[str, float]
+    items: list[RecommendationHistoryMovieOut]
+    created_at: datetime
+
+
+class RecommendationHistoryResponse(BaseModel):
+    items: list[RecommendationHistoryEntryOut]
+    total: int
 
 
 class MatrixUserLabel(BaseModel):

@@ -90,6 +90,7 @@ class UserPreferenceInput:
     selected_genres: Sequence[str] = ()
     genre_weights: Mapping[str, float | int] = field(default_factory=dict)
     watchlist_movie_ids: Sequence[int] = ()
+    watched_movie_ids: Sequence[int] = ()
 
 
 @dataclass(frozen=True)
@@ -178,10 +179,15 @@ def generate_recommendations(
     user_obs_mask = r_data.observed_mask[u_idx]
     user_rating_count = int(user_obs_mask.sum())
 
-    # Edge case: Exclude already-rated movies (and optionally watchlist items)
+    # Edge case: Exclude already-rated AND already-watched movies (plus optional watchlist)
     pref_map = {p.user_id: p for p in (user_preferences or [])}
     target_wl_ids = set(pref_map[target_user_id].watchlist_movie_ids) if target_user_id in pref_map else set()
+    target_watched_ids = set(pref_map[target_user_id].watched_movie_ids) if target_user_id in pref_map else set()
     excluded_mask = user_obs_mask.copy()
+    for mid in target_watched_ids:
+        m_pos = r_data.movie_index.get(int(mid))
+        if m_pos is not None:
+            excluded_mask[m_pos] = True
     if exclude_watchlist and target_wl_ids:
         for mid in target_wl_ids:
             m_pos = r_data.movie_index.get(int(mid))
@@ -224,10 +230,13 @@ def generate_recommendations(
         )
         obs_cols = np.where(r_data.observed_mask[row_idx])[0]
         obs_scores = r_data.raw_matrix[row_idx, obs_cols]
+        # Combine watchlist + unrated watched movies as positive interaction signals
+        interaction_movie_ids = set(pref_map[uid].watchlist_movie_ids if uid in pref_map else ())
+        interaction_movie_ids.update(pref_map[uid].watched_movie_ids if uid in pref_map else ())
         wl_cols = [
             r_data.movie_index[int(mid)]
-            for mid in (pref_map[uid].watchlist_movie_ids if uid in pref_map else ())
-            if int(mid) in r_data.movie_index
+            for mid in interaction_movie_ids
+            if int(mid) in r_data.movie_index and not r_data.observed_mask[row_idx, r_data.movie_index[int(mid)]]
         ]
         effective_vec = update_preference_vector_from_interactions(
             explicit_pref_vector=explicit_vec,
@@ -241,7 +250,7 @@ def generate_recommendations(
     user_pref_matrix = np.vstack(pref_vectors)
     target_pref_vec = user_pref_matrix[u_idx]
     has_user_pref = float(np.linalg.norm(target_pref_vec)) > 0.0
-    has_interaction_updates = user_rating_count > 0 or len(target_wl_ids) > 0
+    has_interaction_updates = user_rating_count > 0 or len(target_wl_ids) > 0 or len(target_watched_ids) > 0
 
     # Preference alignment score for every movie (Module 1)
     pref_cos_movies = score_movies_by_preference(target_pref_vec, movie_genre_matrix)

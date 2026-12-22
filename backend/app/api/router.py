@@ -10,6 +10,7 @@ from app.api.routes import (
     recommendations,
     tmdb,
     users,
+    watched,
     watchlist,
 )
 
@@ -21,6 +22,7 @@ api_router.include_router(movies.router)
 api_router.include_router(ratings.router)
 api_router.include_router(preferences.router)
 api_router.include_router(watchlist.router)
+api_router.include_router(watched.router)
 api_router.include_router(recommendations.router)
 api_router.include_router(math_analysis.router)
 api_router.include_router(tmdb.router)

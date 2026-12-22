@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   Calendar,
+  CheckCircle2,
   Clock,
+  Eye,
   Film,
   Globe,
   Heart,
@@ -31,6 +33,8 @@ export default function MovieDetailsPage() {
     isAuthenticated,
     isInWatchlist,
     toggleWatchlist,
+    isWatched,
+    toggleWatched,
     userRatings,
     setMovieRating,
     removeMovieRating,
@@ -103,6 +107,7 @@ export default function MovieDetailsPage() {
   }
 
   const saved = isInWatchlist(movie.id);
+  const watched = isWatched(movie.id);
   const formattedRelease = movie.releaseDate || String(movie.year);
 
   const handleSaveRating = async (event) => {
@@ -141,6 +146,19 @@ export default function MovieDetailsPage() {
       await toggleWatchlist(movie.id, movie.title);
     } catch (err) {
       showToast(extractApiError(err, "Could not update watchlist."), "warn");
+    }
+  };
+
+  const handleToggleWatched = async () => {
+    if (!isAuthenticated) {
+      showToast("Sign in to track watched movies", "warn");
+      navigate("/login");
+      return;
+    }
+    try {
+      await toggleWatched(movie.id, movie.title);
+    } catch (err) {
+      showToast(extractApiError(err, "Could not update watched status."), "warn");
     }
   };
 
@@ -305,6 +323,18 @@ export default function MovieDetailsPage() {
                 >
                   <Heart size={16} className={saved ? "fill-violet-400 text-violet-400" : ""} />
                   {saved ? "Saved in Favourites" : "Add to Favourites"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  onClick={handleToggleWatched}
+                >
+                  {watched ? (
+                    <CheckCircle2 size={16} className="text-emerald-400" />
+                  ) : (
+                    <Eye size={16} />
+                  )}
+                  {watched ? "Watched" : "Mark as Watched"}
                 </Button>
                 <Button to="/math-analysis" variant="ghost" size="lg">
                   <Sigma size={16} />

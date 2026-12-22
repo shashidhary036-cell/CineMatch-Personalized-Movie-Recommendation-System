@@ -4,10 +4,18 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.db.database import get_db
-from app.models import Movie, User
-from app.schemas.math_api import RecommendationItemOut, RecommendationResponse
+from app.models import Movie, RecommendationHistory, User
+from app.schemas.math_api import (
+    RecommendationHistoryEntryOut,
+    RecommendationHistoryResponse,
+    RecommendationItemOut,
+    RecommendationResponse,
+)
 from app.schemas.movie import MovieOut
-from app.services.recommendation_service import get_recommendations_for_user
+from app.services.recommendation_service import (
+    get_recommendations_for_user,
+    record_recommendation_history,
+)
 
 router = APIRouter(prefix="/recommendations", tags=["Recommendations"])
 
@@ -61,6 +69,25 @@ def fetch_recommendations(
             )
         )
 
+    snapshot_items = [
+        {
+            "movie_id": item.movie.id,
+            "slug": item.movie.slug,
+            "title": item.movie.title,
+            "predicted_score": item.predicted_score,
+            "reasons": item.reasons[:2],
+        }
+        for item in items
+    ]
+    record_recommendation_history(
+        db=db,
+        user_id=current_user.id,
+        status_str=result.status,
+        user_rating_count=result.user_rating_count,
+        weights_used=result.weights_used,
+        snapshot_items=snapshot_items,
+    )
+
     return RecommendationResponse(
         user_id=result.user_id,
         status=result.status,
@@ -68,4 +95,28 @@ def fetch_recommendations(
         user_rating_count=result.user_rating_count,
         weights_used=result.weights_used,
         recommendations=items,
+    )
+
+
+@router.get(
+    "/history",
+    response_model=RecommendationHistoryResponse,
+    summary="Retrieve user-specific recommendation history snapshots",
+)
+def fetch_recommendation_history(
+    limit: int = Query(default=10, ge=1, le=50),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RecommendationHistoryResponse:
+    rows = list(
+        db.scalars(
+            select(RecommendationHistory)
+            .where(RecommendationHistory.user_id == current_user.id)
+            .order_by(RecommendationHistory.created_at.desc(), RecommendationHistory.id.desc())
+            .limit(limit)
+        ).all()
+    )
+    return RecommendationHistoryResponse(
+        items=[RecommendationHistoryEntryOut.model_validate(row) for row in rows],
+        total=len(rows),
     )

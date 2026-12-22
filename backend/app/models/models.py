@@ -50,6 +50,12 @@ class User(Base):
     watchlist_items: Mapped[list["WatchlistItem"]] = relationship(
         "WatchlistItem", back_populates="user", cascade="all, delete-orphan"
     )
+    watched_movies: Mapped[list["WatchedMovie"]] = relationship(
+        "WatchedMovie", back_populates="user", cascade="all, delete-orphan"
+    )
+    recommendation_history: Mapped[list["RecommendationHistory"]] = relationship(
+        "RecommendationHistory", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Movie(Base):
@@ -89,6 +95,9 @@ class Movie(Base):
     )
     watchlist_entries: Mapped[list["WatchlistItem"]] = relationship(
         "WatchlistItem", back_populates="movie", cascade="all, delete-orphan"
+    )
+    watched_entries: Mapped[list["WatchedMovie"]] = relationship(
+        "WatchedMovie", back_populates="movie", cascade="all, delete-orphan"
     )
 
 
@@ -159,3 +168,42 @@ class WatchlistItem(Base):
 
     user: Mapped["User"] = relationship("User", back_populates="watchlist_items")
     movie: Mapped["Movie"] = relationship("Movie", back_populates="watchlist_entries")
+
+
+class WatchedMovie(Base):
+    """Tracks movies a user has watched (auto-recorded on rating or marked manually)."""
+
+    __tablename__ = "watched_movies"
+    __table_args__ = (
+        UniqueConstraint("user_id", "movie_id", name="uq_user_movie_watched"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    movie_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("movies.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    watched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user: Mapped["User"] = relationship("User", back_populates="watched_movies")
+    movie: Mapped["Movie"] = relationship("Movie", back_populates="watched_entries")
+
+
+class RecommendationHistory(Base):
+    """Stores snapshots of personalized Linear Algebra recommendations generated for a user."""
+
+    __tablename__ = "recommendation_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
+    user_rating_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    weights_used: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
+    items: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user: Mapped["User"] = relationship("User", back_populates="recommendation_history")

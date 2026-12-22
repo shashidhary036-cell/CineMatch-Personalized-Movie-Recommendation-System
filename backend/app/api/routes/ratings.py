@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_current_user
 from app.db.database import get_db
-from app.models import Movie, Rating, User
+from app.models import Movie, Rating, User, WatchedMovie
 from app.schemas.rating import (
     RatingCreate,
     RatingHistoryResponse,
@@ -87,6 +87,17 @@ def upsert_rating(
         db.add(rating_obj)
         db.commit()
         db.refresh(rating_obj)
+
+    # Rating a movie automatically tracks it as watched
+    existing_watched = db.scalar(
+        select(WatchedMovie.id).where(
+            WatchedMovie.user_id == current_user.id,
+            WatchedMovie.movie_id == payload.movie_id,
+        )
+    )
+    if existing_watched is None:
+        db.add(WatchedMovie(user_id=current_user.id, movie_id=payload.movie_id))
+        db.commit()
 
     loaded = db.scalar(
         select(Rating)

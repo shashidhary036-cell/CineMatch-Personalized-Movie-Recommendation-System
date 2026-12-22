@@ -47,6 +47,7 @@ export default function MovieDetailsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [backdropFailed, setBackdropFailed] = useState(false);
+  const [failedVideoThumbs, setFailedVideoThumbs] = useState({});
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [selectedVideo, setSelectedVideo] = useState(null);
 
@@ -59,6 +60,7 @@ export default function MovieDetailsPage() {
     setLoading(true);
     setLoadError("");
     setBackdropFailed(false);
+    setFailedVideoThumbs({});
     setTrailerOpen(false);
     setSelectedVideo(null);
     moviesApi
@@ -409,12 +411,34 @@ export default function MovieDetailsPage() {
                   className="group text-left rounded-2xl border border-white/10 bg-[#10111c] overflow-hidden transition hover:border-violet-400/50 hover:-translate-y-0.5 cursor-pointer"
                 >
                   <div className="relative aspect-video bg-[#080912] overflow-hidden">
-                    <img
-                      src={`https://i.ytimg.com/vi/${encodeURIComponent(vid.youtube_key)}/hqdefault.jpg`}
-                      alt={vid.name}
-                      loading="lazy"
-                      className="h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-105 group-hover:opacity-100"
-                    />
+                    {!failedVideoThumbs[vid.youtube_key] ? (
+                      <img
+                        src={`https://i.ytimg.com/vi/${encodeURIComponent(vid.youtube_key)}/hqdefault.jpg`}
+                        alt={vid.name}
+                        loading="lazy"
+                        onError={() =>
+                          setFailedVideoThumbs((prev) => ({
+                            ...prev,
+                            [vid.youtube_key]: true,
+                          }))
+                        }
+                        className="h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-105 group-hover:opacity-100"
+                      />
+                    ) : movie.backdropUrl && !backdropFailed ? (
+                      <img
+                        src={movie.backdropUrl}
+                        alt={vid.name}
+                        loading="lazy"
+                        className="h-full w-full object-cover opacity-70 transition duration-300 group-hover:scale-105 group-hover:opacity-90"
+                      />
+                    ) : (
+                      <div
+                        className="h-full w-full"
+                        style={{
+                          background: `linear-gradient(135deg, ${movie.posterTheme?.from || "#111326"}, ${movie.posterTheme?.via || "#1e1b4b"}, ${movie.posterTheme?.to || "#07070d"})`,
+                        }}
+                      />
+                    )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
                     <span className="absolute inset-0 m-auto inline-flex h-12 w-12 items-center justify-center rounded-full accent-gradient text-white shadow-lg transition group-hover:scale-110">
                       <Play size={18} className="fill-white ml-0.5" />

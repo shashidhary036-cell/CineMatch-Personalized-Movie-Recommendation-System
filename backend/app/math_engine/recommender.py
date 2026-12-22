@@ -66,6 +66,7 @@ from app.math_engine.preference_vectors import (
     build_preference_similarity_matrix,
     build_user_preference_vector,
     score_movies_by_preference,
+    update_preference_vector_from_interactions,
 )
 from app.math_engine.rating_matrix import RatingMatrixData, build_rating_matrix
 from app.math_engine.svd_engine import SVDResult, compute_svd
@@ -83,11 +84,12 @@ class MovieInput:
 
 @dataclass(frozen=True)
 class UserPreferenceInput:
-    """User genre preference inputs for Module 1 vector construction."""
+    """User genre preference and interaction inputs for Module 1 vector construction."""
 
     user_id: int
     selected_genres: Sequence[str] = ()
     genre_weights: Mapping[str, float | int] = field(default_factory=dict)
+    watchlist_movie_ids: Sequence[int] = ()
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,7 @@ def generate_recommendations(
     latent_factors: int = 4,
     regularization: float = 0.05,
     normalization: str = "mean-centered",
+    exclude_watchlist: bool = False,
     rating_data: RatingMatrixData | None = None,
     mf_result: MatrixFactorizationResult | None = None,
     svd_result: SVDResult | None = None,
@@ -175,8 +178,17 @@ def generate_recommendations(
     user_obs_mask = r_data.observed_mask[u_idx]
     user_rating_count = int(user_obs_mask.sum())
 
-    # Edge case: User has rated every single movie
-    unrated_indices = np.where(~user_obs_mask)[0]
+    # Edge case: Exclude already-rated movies (and optionally watchlist items)
+    pref_map = {p.user_id: p for p in (user_preferences or [])}
+    target_wl_ids = set(pref_map[target_user_id].watchlist_movie_ids) if target_user_id in pref_map else set()
+    excluded_mask = user_obs_mask.copy()
+    if exclude_watchlist and target_wl_ids:
+        for mid in target_wl_ids:
+            m_pos = r_data.movie_index.get(int(mid))
+            if m_pos is not None:
+                excluded_mask[m_pos] = True
+
+    unrated_indices = np.where(~excluded_mask)[0]
     if unrated_indices.size == 0:
         return RecommendationOutput(
             user_id=target_user_id,
@@ -187,11 +199,10 @@ def generate_recommendations(
             weights_used={},
         )
 
-    # Module 1: Build genre basis, user preference vectors, and movie genre matrix
+    # Module 1: Build genre basis, interaction-updated user preference vectors, and movie genre matrix
     extra_genres: list[str] = []
     for m in movies:
         extra_genres.extend(m.genres)
-    pref_map = {p.user_id: p for p in (user_preferences or [])}
     for p in pref_map.values():
         extra_genres.extend(p.selected_genres)
         extra_genres.extend(p.genre_weights.keys())
@@ -203,19 +214,34 @@ def generate_recommendations(
         normalize_rows=True,
     )
 
-    user_pref_matrix = np.vstack(
-        [
-            build_user_preference_vector(
-                selected_genres=pref_map[uid].selected_genres if uid in pref_map else (),
-                genre_weights=pref_map[uid].genre_weights if uid in pref_map else {},
-                genre_basis=genre_basis,
-                normalize=False,
-            )
-            for uid in r_data.user_ids
+    pref_vectors: list[np.ndarray] = []
+    for row_idx, uid in enumerate(r_data.user_ids):
+        explicit_vec = build_user_preference_vector(
+            selected_genres=pref_map[uid].selected_genres if uid in pref_map else (),
+            genre_weights=pref_map[uid].genre_weights if uid in pref_map else {},
+            genre_basis=genre_basis,
+            normalize=False,
+        )
+        obs_cols = np.where(r_data.observed_mask[row_idx])[0]
+        obs_scores = r_data.raw_matrix[row_idx, obs_cols]
+        wl_cols = [
+            r_data.movie_index[int(mid)]
+            for mid in (pref_map[uid].watchlist_movie_ids if uid in pref_map else ())
+            if int(mid) in r_data.movie_index
         ]
-    )
+        effective_vec = update_preference_vector_from_interactions(
+            explicit_pref_vector=explicit_vec,
+            movie_genre_matrix=movie_genre_matrix,
+            rated_movie_indices=obs_cols,
+            rated_scores=obs_scores,
+            watchlist_movie_indices=wl_cols,
+        )
+        pref_vectors.append(effective_vec)
+
+    user_pref_matrix = np.vstack(pref_vectors)
     target_pref_vec = user_pref_matrix[u_idx]
     has_user_pref = float(np.linalg.norm(target_pref_vec)) > 0.0
+    has_interaction_updates = user_rating_count > 0 or len(target_wl_ids) > 0
 
     # Preference alignment score for every movie (Module 1)
     pref_cos_movies = score_movies_by_preference(target_pref_vec, movie_genre_matrix)
@@ -367,7 +393,11 @@ def generate_recommendations(
 
         reasons: list[str] = []
         if has_user_pref and pref_cos_movies[m_idx] >= 0.45:
-            reasons.append("Strong genre preference vector match")
+            reasons.append(
+                "Strong preference vector match (updated from your ratings & interactions)"
+                if has_interaction_updates
+                else "Strong genre preference vector match"
+            )
         if cf_has_signal[m_idx] and cf_preds[m_idx] >= 3.8:
             reasons.append("Highly rated by cosine-similar users")
         if item_has_signal[m_idx] and item_preds[m_idx] >= 3.8:

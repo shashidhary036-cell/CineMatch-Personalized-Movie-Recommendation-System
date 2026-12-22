@@ -30,7 +30,7 @@ from app.math_engine import (
     fit_matrix_factorization,
     generate_recommendations,
 )
-from app.models import Movie, Rating, User, UserPreference
+from app.models import Movie, Rating, User, UserPreference, WatchlistItem
 
 _CACHE_LOCK = threading.Lock()
 _REC_CACHE: OrderedDict[tuple[Any, ...], RecommendationOutput] = OrderedDict()
@@ -86,6 +86,9 @@ def get_dataset_fingerprint(db: Session) -> tuple[Any, ...]:
     pref_count, max_pref_ts = db.execute(
         select(func.count(UserPreference.id), func.max(UserPreference.updated_at))
     ).one()
+    wl_count, max_wl_ts = db.execute(
+        select(func.count(WatchlistItem.id), func.max(WatchlistItem.added_at))
+    ).one()
 
     return (
         bind_url,
@@ -98,27 +101,40 @@ def get_dataset_fingerprint(db: Session) -> tuple[Any, ...]:
         max_rating_ts.isoformat() if max_rating_ts is not None else "",
         int(pref_count or 0),
         max_pref_ts.isoformat() if max_pref_ts is not None else "",
+        int(wl_count or 0),
+        max_wl_ts.isoformat() if max_wl_ts is not None else "",
     )
 
 
 def load_dataset_from_db(
     db: Session,
 ) -> tuple[list[User], list[Movie], list[tuple[int, int, float]], list[UserPreferenceInput]]:
-    """Fetch Users, Movies, Ratings, and UserPreferences directly from the database."""
+    """Fetch Users, Movies, Ratings, UserPreferences, and Watchlist interactions from the database."""
     users = list(db.scalars(select(User).order_by(User.id)).all())
     movies = list(db.scalars(select(Movie).order_by(Movie.id)).all())
     rating_rows = list(db.execute(select(Rating.user_id, Rating.movie_id, Rating.score)).all())
     pref_rows = list(db.scalars(select(UserPreference)).all())
+    watchlist_rows = list(db.execute(select(WatchlistItem.user_id, WatchlistItem.movie_id)).all())
 
     ratings = [(int(u), int(m), float(s)) for u, m, s in rating_rows]
-    preferences = [
-        UserPreferenceInput(
-            user_id=p.user_id,
-            selected_genres=list(p.selected_genres or []),
-            genre_weights=dict(p.genre_weights or {}),
-        )
-        for p in pref_rows
-    ]
+    wl_by_user: dict[int, list[int]] = {}
+    for uid, mid in watchlist_rows:
+        wl_by_user.setdefault(int(uid), []).append(int(mid))
+
+    pref_by_user = {p.user_id: p for p in pref_rows}
+    preferences: list[UserPreferenceInput] = []
+    for u in users:
+        p = pref_by_user.get(u.id)
+        wl_ids = wl_by_user.get(u.id, [])
+        if p is not None or wl_ids:
+            preferences.append(
+                UserPreferenceInput(
+                    user_id=u.id,
+                    selected_genres=list(p.selected_genres or []) if p is not None else [],
+                    genre_weights=dict(p.genre_weights or {}) if p is not None else {},
+                    watchlist_movie_ids=wl_ids,
+                )
+            )
     return users, movies, ratings, preferences
 
 
@@ -129,6 +145,7 @@ def get_recommendations_for_user(
     latent_factors: int = 4,
     regularization: float = 0.05,
     normalization: str = "mean-centered",
+    exclude_watchlist: bool = False,
 ) -> RecommendationOutput:
     """Compute (or return fingerprint-cached) personalized movie recommendations."""
     fingerprint = get_dataset_fingerprint(db)
@@ -139,6 +156,7 @@ def get_recommendations_for_user(
         int(latent_factors),
         round(float(regularization), 6),
         normalization,
+        bool(exclude_watchlist),
     )
     cached = _cache_get(_REC_CACHE, cache_key)
     if cached is not None:
@@ -165,6 +183,7 @@ def get_recommendations_for_user(
         latent_factors=latent_factors,
         regularization=regularization,
         normalization=normalization,
+        exclude_watchlist=exclude_watchlist,
     )
     _cache_set(_REC_CACHE, cache_key, result)
     return result

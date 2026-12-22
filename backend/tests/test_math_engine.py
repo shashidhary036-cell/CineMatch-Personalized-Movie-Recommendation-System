@@ -389,3 +389,64 @@ def test_math_engine_end_to_end_against_sqlite(tmp_path: Path):
         assert diag["svd"].effective_rank == 3
 
     engine.dispose()
+
+
+def test_preference_vector_updates_from_ratings_and_watchlist():
+    from app.math_engine import update_preference_vector_from_interactions
+
+    basis = ["Sci-Fi", "Thriller", "Romance", "Animation"]
+    G = build_movie_genre_matrix(
+        [
+            ["Sci-Fi", "Thriller"],  # movie 0
+            ["Romance"],             # movie 1
+            ["Animation"],           # movie 2
+        ],
+        genre_basis=basis,
+        normalize_rows=True,
+    )
+
+    # User with NO explicit sliders, only 5-star Sci-Fi/Thriller and 1-star Romance
+    u_from_ratings = update_preference_vector_from_interactions(
+        explicit_pref_vector=np.zeros(4),
+        movie_genre_matrix=G,
+        rated_movie_indices=[0, 1],
+        rated_scores=[5.0, 1.0],
+    )
+    assert np.isclose(np.linalg.norm(u_from_ratings), 1.0, atol=1e-9)
+    assert u_from_ratings[0] > 0.5  # Sci-Fi pulled positively
+    assert u_from_ratings[1] > 0.5  # Thriller pulled positively
+    assert u_from_ratings[2] == 0.0  # Romance suppressed by 1-star rating
+
+    # User with NO sliders & NO ratings, only Animation in watchlist
+    u_from_wl = update_preference_vector_from_interactions(
+        explicit_pref_vector=np.zeros(4),
+        movie_genre_matrix=G,
+        rated_movie_indices=[],
+        rated_scores=[],
+        watchlist_movie_indices=[2],
+    )
+    assert np.isclose(u_from_wl[3], 1.0, atol=1e-9)
+
+
+def test_recommender_watchlist_interaction_and_optional_exclusion():
+    movies = [
+        MovieInput(1, "Sci-Fi One", ["Sci-Fi", "Action"], 8.5),
+        MovieInput(2, "Sci-Fi Two", ["Sci-Fi", "Thriller"], 8.4),
+        MovieInput(3, "Romance One", ["Romance", "Drama"], 8.6),
+    ]
+    # User 1 has 0 ratings and 0 explicit sliders, ONLY Sci-Fi One in watchlist
+    prefs = [UserPreferenceInput(user_id=1, watchlist_movie_ids=[1])]
+
+    res = generate_recommendations(
+        target_user_id=1,
+        user_ids=[1],
+        movies=movies,
+        ratings=[],
+        user_preferences=prefs,
+        top_n=3,
+        exclude_watchlist=True,
+    )
+    assert res.status == "cold_start"
+    rec_ids = [r.movie_id for r in res.recommendations]
+    assert 1 not in rec_ids  # Watchlist movie excluded when exclude_watchlist=True
+    assert rec_ids[0] == 2  # Sci-Fi Two ranked above higher-rated Romance One due to watchlist vector!

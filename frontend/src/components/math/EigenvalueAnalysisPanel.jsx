@@ -48,6 +48,13 @@ export default function EigenvalueAnalysisPanel({
 }`}
     >
       <div className="space-y-5">
+        <div className="rounded-xl border border-blue-400/20 bg-blue-500/[0.07] px-3.5 py-2.5 text-[11px] text-blue-100/90 leading-relaxed">
+          <span className="font-semibold text-blue-200">Role in CineMatch (Spectral Diagnostic):</span>{" "}
+          Eigenvalues &amp; eigenvectors analyze variance directions of the rating covariance matrix
+          (linked mathematically to SVD via <code className="font-mono text-violet-200">σᵢ² = (m−1)λᵢ</code>).
+          They serve as an analytical &amp; educational demonstration rather than a separate direct recommendation weight.
+        </div>
+
         {/* Symmetric Matrix Mode Toggle */}
         {onChangeEigenMode && (
           <div className="flex flex-wrap items-center justify-between gap-3">

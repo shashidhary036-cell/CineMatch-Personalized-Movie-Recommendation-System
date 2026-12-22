@@ -25,6 +25,10 @@ def fetch_recommendations(
         default="mean-centered",
         pattern="^(mean-centered|raw-ratings)$",
     ),
+    exclude_watchlist: bool = Query(
+        default=False,
+        description="Optionally exclude movies already saved in the user's watchlist",
+    ),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> RecommendationResponse:
@@ -35,6 +39,7 @@ def fetch_recommendations(
         latent_factors=latent_factors,
         regularization=regularization,
         normalization=normalization,
+        exclude_watchlist=exclude_watchlist,
     )
 
     movies_by_id = {m.id: m for m in db.scalars(select(Movie)).all()}

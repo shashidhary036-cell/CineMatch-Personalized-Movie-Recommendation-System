@@ -240,3 +240,101 @@ def score_movies_by_preference(
 
     scores = G_hat @ u_hat
     return np.clip(scores, 0.0, 1.0)
+
+
+def update_preference_vector_from_interactions(
+    explicit_pref_vector: np.ndarray,
+    movie_genre_matrix: np.ndarray,
+    rated_movie_indices: Sequence[int] | np.ndarray,
+    rated_scores: Sequence[float] | np.ndarray,
+    watchlist_movie_indices: Sequence[int] | np.ndarray = (),
+    neutral_rating: float = 3.0,
+    explicit_weight: float = 0.60,
+    rating_weight: float = 0.30,
+    watchlist_weight: float = 0.10,
+) -> np.ndarray:
+    """Dynamically update a user's preference vector using actual ratings and watchlist interactions.
+
+    Mathematical Formulation
+    ------------------------
+    Given:
+    - Explicit genre preference vector u_exp in R^d
+    - Movie feature matrix G in R^{n x d} (rows g_i normalized)
+    - User's observed ratings {(i, r_{ui})}
+    - User's watchlist movie indices W_u
+
+    We compute:
+    1. Rating-derived taste update:
+           u_rat = Sum_{i in Omega_u} (r_{ui} - 3.0) * g_i
+       Positive ratings (4-5 stars) pull the preference vector toward those genres;
+       negative ratings (1-2 stars) suppress disliked genres.
+    2. Watchlist implicit interest vector:
+           u_wl = Sum_{i in W_u} g_i
+    3. Combined L2-normalized effective preference vector:
+           u_eff = normalize(max(0, w_exp * u_exp_hat + w_rat * u_rat_hat + w_wl * u_wl_hat))
+
+    If the user has no explicit genre sliders (u_exp = 0), u_eff is automatically
+    constructed from their ratings and/or watchlist interactions.
+
+    Time Complexity: O((|Omega_u| + |W_u| + 1) * d)
+    """
+    u_exp = np.asarray(explicit_pref_vector, dtype=np.float64)
+    G = np.asarray(movie_genre_matrix, dtype=np.float64)
+    d = u_exp.shape[0]
+    if d == 0:
+        return np.zeros(0, dtype=np.float64)
+
+    has_exp = float(np.linalg.norm(u_exp)) > 0.0
+    u_exp_hat = l2_normalize(u_exp) if has_exp else np.zeros(d, dtype=np.float64)
+
+    # 1. Rating-derived vector (positive pull for >3 stars, negative suppression for <3 stars)
+    u_rat_raw = np.zeros(d, dtype=np.float64)
+    r_indices = list(rated_movie_indices)
+    r_scores = list(rated_scores)
+    if G.ndim == 2 and G.shape[0] > 0 and r_indices:
+        for m_idx, score in zip(r_indices, r_scores):
+            if 0 <= int(m_idx) < G.shape[0]:
+                delta = float(score) - neutral_rating
+                u_rat_raw += delta * G[int(m_idx)]
+    rat_norm = float(np.linalg.norm(u_rat_raw))
+    has_rat = rat_norm > 1e-12
+    u_rat_hat = (u_rat_raw / rat_norm) if has_rat else np.zeros(d, dtype=np.float64)
+
+    # 2. Watchlist implicit positive interest vector
+    u_wl_raw = np.zeros(d, dtype=np.float64)
+    wl_indices = list(watchlist_movie_indices)
+    if G.ndim == 2 and G.shape[0] > 0 and wl_indices:
+        for m_idx in wl_indices:
+            if 0 <= int(m_idx) < G.shape[0]:
+                u_wl_raw += G[int(m_idx)]
+    has_wl = float(np.linalg.norm(u_wl_raw)) > 1e-12
+    u_wl_hat = l2_normalize(u_wl_raw) if has_wl else np.zeros(d, dtype=np.float64)
+
+    # Dynamically re-normalize active component weights
+    components: list[tuple[float, np.ndarray]] = []
+    if has_exp and explicit_weight > 0.0:
+        components.append((explicit_weight, u_exp_hat))
+    if has_rat and rating_weight > 0.0:
+        components.append((rating_weight, u_rat_hat))
+    if has_wl and watchlist_weight > 0.0:
+        components.append((watchlist_weight, u_wl_hat))
+
+    if not components:
+        return np.zeros(d, dtype=np.float64)
+
+    total_w = sum(w for w, _ in components)
+    blended = np.zeros(d, dtype=np.float64)
+    for w, vec in components:
+        blended += (w / total_w) * vec
+
+    # Clamp negative genre coordinates to 0 so dislikes attenuate rather than invert scores
+    non_negative = np.maximum(blended, 0.0)
+    if float(np.linalg.norm(non_negative)) <= 1e-12:
+        # If every rated genre was strongly disliked, fall back cleanly to explicit or watchlist
+        if has_exp:
+            return u_exp_hat
+        if has_wl:
+            return u_wl_hat
+        return np.zeros(d, dtype=np.float64)
+
+    return l2_normalize(non_negative)

@@ -38,6 +38,7 @@ from app.math_engine.preference_vectors import (
     compare_preference_vectors,
     l2_normalize,
     score_movies_by_preference,
+    update_preference_vector_from_interactions,
 )
 from app.math_engine.rating_matrix import (
     RatingMatrixData,
@@ -63,6 +64,7 @@ __all__ = [
     "compare_preference_vectors",
     "l2_normalize",
     "score_movies_by_preference",
+    "update_preference_vector_from_interactions",
     "RatingMatrixData",
     "build_rating_matrix",
     "build_rating_matrix_from_db",

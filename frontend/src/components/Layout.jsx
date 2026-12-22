@@ -230,7 +230,7 @@ export default function Layout() {
                 </span>
               </Link>
               <p className="text-xs text-slate-400 max-w-sm">
-                Personalized Movie Recommendation System powered by Linear Algebra, FastAPI, and SQLite.
+                Personalized Movie Recommendation System powered by Linear Algebra, FastAPI, and TMDB.
               </p>
             </div>
 

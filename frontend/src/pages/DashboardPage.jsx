@@ -191,7 +191,7 @@ export default function DashboardPage() {
           <p className="text-sm text-slate-400 max-w-xl">
             {recommendationsState.message ||
               (topPreferredGenres.length > 0
-                ? `Curated around your saved genres (${topPreferredGenres.join(", ")}) from SQLite.`
+                ? `Curated around your saved genres (${topPreferredGenres.join(", ")}).`
                 : "Set your favorite genres in Preferences to personalize your discovery workspace.")}
           </p>
         </div>
@@ -441,7 +441,7 @@ export default function DashboardPage() {
           <SectionHeader
             eyebrow="Browse by Category"
             title="Popular Genres"
-            subtitle="Live genre counts aggregated from the SQLite Movies table."
+            subtitle="Live genre counts aggregated from the Movies database."
             actionLabel="Explore All Genres"
             actionTo="/discover"
           />
@@ -499,7 +499,7 @@ export default function DashboardPage() {
         <SectionHeader
           eyebrow="Your Rating Matrix Inputs"
           title="Recently Rated Movies"
-          subtitle="Persisted directly in the SQLite Ratings table. Rating any movie automatically updates your recommendations and math visualizations."
+          subtitle="Persisted directly in the Ratings database. Rating any movie automatically updates your recommendations and math visualizations."
           actionLabel="Manage My Ratings"
           actionTo="/ratings"
         />
@@ -534,7 +534,7 @@ export default function DashboardPage() {
             <p className="text-xs sm:text-sm text-slate-400 max-w-2xl">
               Explore the live Rating Matrix Heatmap, User Similarity Matrix, Cosine
               Similarity chart, Matrix Factorization RMSE curve, Eigenvalue spectrum,
-              and SVD 2D latent projection computed from SQLite.
+              and SVD 2D latent projection computed live from the database.
             </p>
           </div>
         </div>

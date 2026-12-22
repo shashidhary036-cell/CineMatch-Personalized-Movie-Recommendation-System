@@ -89,7 +89,7 @@ export default function CreditsPage() {
           <div className="flex items-center gap-2">
             <ShieldCheck size={15} className="text-emerald-400 shrink-0" />
             <span>
-              TMDB API credentials are stored exclusively on the FastAPI backend and cached in SQLite—never exposed to React.
+              TMDB API credentials are stored exclusively on the FastAPI backend and cached in the database—never exposed to React.
             </span>
           </div>
 
@@ -122,11 +122,11 @@ export default function CreditsPage() {
             <Database size={18} />
           </span>
           <h3 className="font-display text-base font-bold text-white">
-            FastAPI + SQLite Persistence
+            FastAPI + Relational Database
           </h3>
           <p className="text-xs text-slate-400 leading-relaxed">
             Authenticated REST APIs with bcrypt password hashing, JWT security, relational
-            SQLite tables, and two-tier TMDB metadata caching.
+            SQL tables, and two-tier TMDB metadata caching.
           </p>
         </div>
 

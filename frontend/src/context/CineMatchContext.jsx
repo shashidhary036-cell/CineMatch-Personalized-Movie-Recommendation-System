@@ -38,6 +38,7 @@ export function CineMatchProvider({ children }) {
   );
 
   const [movies, setMovies] = useState([]);
+  const [moviesTotal, setMoviesTotal] = useState(0);
   const [moviesLoading, setMoviesLoading] = useState(true);
   const [moviesError, setMoviesError] = useState(null);
 
@@ -83,6 +84,7 @@ export function CineMatchProvider({ children }) {
     try {
       const data = await moviesApi.list({ limit: 100 });
       setMovies(data.items);
+      setMoviesTotal(data.total ?? data.items.length);
     } catch (err) {
       setMoviesError(extractApiError(err, "Unable to load movie catalog from FastAPI."));
     } finally {
@@ -318,6 +320,7 @@ export function CineMatchProvider({ children }) {
       isAuthenticated: Boolean(user),
       authLoading,
       movies,
+      moviesTotal,
       moviesLoading,
       moviesError,
       refreshMovies,
@@ -346,6 +349,7 @@ export function CineMatchProvider({ children }) {
       user,
       authLoading,
       movies,
+      moviesTotal,
       moviesLoading,
       moviesError,
       refreshMovies,

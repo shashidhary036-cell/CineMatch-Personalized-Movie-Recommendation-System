@@ -72,7 +72,7 @@ export default function RegisterPage() {
             </h2>
             <p className="text-sm text-slate-300 leading-relaxed">
               Your account is secured with bcrypt password hashing and persists your ratings,
-              watchlist, and preference vector in SQLite.
+              watchlist, and preference vector in the database.
             </p>
           </div>
 
@@ -105,7 +105,7 @@ export default function RegisterPage() {
                 Create your account
               </h1>
               <p className="text-sm text-slate-400">
-                Start discovering films backed by real SQLite persistence.
+                Start discovering films backed by real Linear Algebra recommendations.
               </p>
             </div>
 

@@ -100,7 +100,7 @@ export default function MathAnalysisPage() {
             <Badge tone={analysis ? "emerald" : loading ? "blue" : "rose"}>
               <Activity size={12} />
               {analysis
-                ? `Live Results (${analysis.rating_matrix.observed_count} SQLite Ratings)`
+                ? `Live Results (${analysis.rating_matrix.observed_count} Ratings · ${analysis.rating_matrix.movies.length} Movies)`
                 : loading
                   ? "Computing in NumPy..."
                   : "Backend Unreachable"}
@@ -112,7 +112,7 @@ export default function MathAnalysisPage() {
           <p className="text-sm text-slate-400 max-w-3xl">
             Every heatmap, similarity score, RMSE curve, eigenvalue, singular value, and
             2D latent coordinate below is calculated live by Python (NumPy, Pandas,
-            Scikit-learn) directly from the SQLite database.
+            Scikit-learn) directly from the live database.
           </p>
         </div>
 

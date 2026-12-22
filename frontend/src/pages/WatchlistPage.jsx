@@ -36,13 +36,13 @@ export default function WatchlistPage() {
         <div className="space-y-1.5">
           <Badge tone="accent">
             <Bookmark size={12} />
-            SQLite Watchlist
+            Saved Watchlist
           </Badge>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
             My Watchlist
           </h1>
           <p className="text-sm text-slate-400">
-            Movies saved to your account in SQLite. Click the bookmark button on any movie card to add or remove titles.
+            Movies saved to your account. Click the bookmark button on any movie card to add or remove titles.
           </p>
         </div>
 

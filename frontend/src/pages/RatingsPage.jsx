@@ -72,13 +72,13 @@ export default function RatingsPage() {
         <div className="space-y-1.5">
           <Badge tone="accent">
             <Star size={12} />
-            SQLite Rating History
+            Rating History
           </Badge>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
             My Ratings
           </h1>
           <p className="text-sm text-slate-400">
-            Update scores (1–5) or review notes anytime. All changes persist immediately in SQLite.
+            Update scores (1–5) or review notes anytime. All changes persist immediately.
           </p>
         </div>
 

@@ -237,7 +237,7 @@ export default function MovieDetailsPage() {
                     </span>
                     <div>
                       <p className="text-sm font-semibold text-white">Your Rating</p>
-                      <p className="text-[11px] text-slate-400">Saved in SQLite</p>
+                      <p className="text-[11px] text-slate-400">Saved to Account</p>
                     </div>
                   </div>
                 )}
@@ -324,7 +324,7 @@ export default function MovieDetailsPage() {
                 Rate {movie.title}
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Record a 1–5 star score persisted directly in SQLite to update your recommendations.
+                Record a 1–5 star score persisted to your account to update your recommendations.
               </p>
             </div>
             {isAuthenticated && existingRating && (

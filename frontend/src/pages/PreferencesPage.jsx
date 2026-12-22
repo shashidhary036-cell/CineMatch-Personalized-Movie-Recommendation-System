@@ -101,7 +101,7 @@ export default function PreferencesPage() {
           <p className="text-sm text-slate-400 max-w-2xl">
             Select favorite genres and assign weights (0–10). Changes persist directly to
             your <code className="text-violet-300 font-mono">UserPreferences</code> record
-            in SQLite.
+            in the database.
           </p>
         </div>
 

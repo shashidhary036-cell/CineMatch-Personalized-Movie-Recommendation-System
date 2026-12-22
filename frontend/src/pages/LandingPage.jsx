@@ -32,7 +32,7 @@ const ENGINE_PILLARS = [
     title: "User-Item Rating Matrix",
     formula: "R ∈ ℝᵐˣⁿ",
     description:
-      "Sparse user-movie rating observations stored in SQLite for collaborative filtering and spectral analysis.",
+      "Sparse user-movie rating observations stored in the relational database for collaborative filtering and spectral analysis.",
   },
   {
     icon: Compass,
@@ -65,7 +65,7 @@ const ENGINE_PILLARS = [
 ];
 
 export default function LandingPage() {
-  const { movies, moviesLoading, isAuthenticated } = useCineMatch();
+  const { movies, moviesTotal, moviesLoading, isAuthenticated } = useCineMatch();
   const [apiStatus, setApiStatus] = useState("checking");
 
   useEffect(() => {
@@ -118,10 +118,10 @@ export default function LandingPage() {
                   }`}
                 />
                 {apiStatus === "online"
-                  ? "FastAPI + SQLite Online"
+                  ? "FastAPI + Database Online"
                   : apiStatus === "checking"
                     ? "Checking Backend..."
-                    : "Backend Offline (Start Port 8000)"}
+                    : "Backend Offline"}
               </Badge>
             </div>
 
@@ -131,7 +131,7 @@ export default function LandingPage() {
             </h1>
 
             <p className="text-base sm:text-lg text-slate-300 max-w-2xl leading-relaxed">
-              CineMatch pairs an atmospheric movie streaming interface with FastAPI, SQLite,
+              CineMatch pairs an atmospheric movie streaming interface with FastAPI, PostgreSQL,
               and transparent mathematical recommendation pipelines—from preference vectors
               and cosine similarity to matrix factorization, eigenvalues, and SVD.
             </p>
@@ -154,9 +154,9 @@ export default function LandingPage() {
             <div className="pt-4 grid grid-cols-3 gap-4 max-w-lg border-t border-white/10">
               <div>
                 <p className="font-display text-2xl font-bold text-white">
-                  {moviesLoading ? "..." : movies.length}
+                  {moviesLoading ? "..." : moviesTotal || movies.length}
                 </p>
-                <p className="text-xs text-slate-400">SQLite Catalog Titles</p>
+                <p className="text-xs text-slate-400">Catalog Titles</p>
               </div>
               <div>
                 <p className="font-display text-2xl font-bold text-white">6</p>
@@ -194,8 +194,8 @@ export default function LandingPage() {
             ) : (
               <div className="glass-panel rounded-3xl p-8 text-center text-xs text-slate-400">
                 {moviesLoading
-                  ? "Loading catalog from SQLite..."
-                  : "Start the FastAPI backend on port 8000 to view the live movie catalog."}
+                  ? "Loading live movie catalog..."
+                  : "Unable to reach the CineMatch backend API."}
               </div>
             )}
           </div>
@@ -205,7 +205,7 @@ export default function LandingPage() {
       {showcaseMovies.length > 0 && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
           <SectionHeader
-            eyebrow="Live SQLite Catalog"
+            eyebrow="Live Movie Catalog"
             title="Curated Cinema Showcase"
             subtitle="Loaded directly from the FastAPI Movies API. Sign in to rate films, save preferences, and curate your watchlist."
             actionLabel="Browse Full Catalog"
@@ -219,7 +219,7 @@ export default function LandingPage() {
         <SectionHeader
           eyebrow="Under the Hood"
           title="Built Around Six Linear Algebra Pillars"
-          subtitle="Inspect how raw user preferences and SQLite rating matrices transform into personalized movie intelligence."
+          subtitle="Inspect how raw user preferences and live rating matrices transform into personalized movie intelligence."
           actionLabel="Open Mathematical Dashboard"
           actionTo="/math-analysis"
         />
@@ -258,7 +258,7 @@ export default function LandingPage() {
               Create your account and build your taste vector.
             </h2>
             <p className="text-sm text-slate-300 max-w-xl">
-              Register with bcrypt-secured credentials, save your preferred genres, and persist your ratings and watchlist in SQLite.
+              Register with bcrypt-secured credentials, save your preferred genres, and persist your ratings and watchlist in the database.
             </p>
           </div>
           <div className="flex flex-wrap gap-3 relative shrink-0">

@@ -57,7 +57,7 @@ export default function LoginPage() {
               Your personal cinema universe awaits.
             </h2>
             <p className="text-sm text-slate-300 leading-relaxed">
-              Sign in with your CineMatch account to access your SQLite-backed movie ratings,
+              Sign in with your CineMatch account to access your saved movie ratings,
               watchlist, genre preferences, and Linear Algebra Analysis Lab.
             </p>
           </div>

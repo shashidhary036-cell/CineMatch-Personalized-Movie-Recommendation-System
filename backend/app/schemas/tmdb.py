@@ -10,6 +10,17 @@ class TMDBStatusResponse(BaseModel):
     total_movies: int
 
 
+class TMDBVideoOut(BaseModel):
+    youtube_key: str
+    name: str
+    site: str = "YouTube"
+    type: str = "Trailer"
+    official: bool = False
+    size: int | None = None
+    published_at: str | None = None
+    embed_url: str
+
+
 class TrailerResponse(BaseModel):
     movie_id: int
     title: str
@@ -18,7 +29,9 @@ class TrailerResponse(BaseModel):
     embed_url: str | None = None
     name: str | None = None
     official: bool | None = None
+    video_type: str | None = None
     message: str
+    videos: list[TMDBVideoOut] = []
 
 
 class TMDBSyncResponse(BaseModel):

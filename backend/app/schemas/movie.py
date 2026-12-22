@@ -62,9 +62,21 @@ class MovieListResponse(BaseModel):
     total: int
 
 
+class MovieVideoOut(BaseModel):
+    youtube_key: str
+    name: str
+    site: str = "YouTube"
+    type: str = "Trailer"
+    official: bool = False
+    size: int | None = None
+    published_at: str | None = None
+    embed_url: str
+
+
 class MovieDetailResponse(BaseModel):
     movie: MovieOut
     similar_movies: list[MovieOut]
+    videos: list[MovieVideoOut] = []
 
 
 class GenreCountOut(BaseModel):

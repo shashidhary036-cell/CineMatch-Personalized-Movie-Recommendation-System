@@ -13,6 +13,7 @@ from app.schemas.movie import (
     MovieDetailResponse,
     MovieListResponse,
     MovieOut,
+    MovieVideoOut,
 )
 from app.services.recommendation_service import get_similar_movies_for_movie
 from app.services.tmdb_service import tmdb_service
@@ -186,10 +187,25 @@ def get_movie_details(
         tmdb_service.enrich_movie(db, movie, force=False)
 
     similar = get_similar_movies_for_movie(db=db, movie_id=movie.id, top_k=5)
+    raw_videos = tmdb_service.get_videos_for_movie(db, movie, force_refresh=False)
+    videos = [
+        MovieVideoOut(
+            youtube_key=v.youtube_key,
+            name=v.name,
+            site=v.site,
+            type=v.type,
+            official=v.official,
+            size=v.size,
+            published_at=v.published_at,
+            embed_url=v.embed_url,
+        )
+        for v in raw_videos
+    ]
 
     return MovieDetailResponse(
         movie=MovieOut.model_validate(movie),
         similar_movies=[MovieOut.model_validate(m) for m in similar],
+        videos=videos,
     )
 
 

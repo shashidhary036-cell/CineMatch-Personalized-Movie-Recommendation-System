@@ -528,3 +528,123 @@ def test_tmdb_12_catalogue_sections_dedup_cache_and_tmdb_detail_route(tmdb_test_
     assert detail.status_code == 200
     assert detail.json()["movie"]["title"] == "Cosmic Horizon"
     assert detail.json()["movie"]["director"] == "Alex Garland"
+    assert detail.json()["videos"] == []
+
+
+def test_tmdb_multi_video_ranking_and_paginated_movie_trailer_flow(tmdb_test_client, monkeypatch):
+    from app.services.tmdb_service import (
+        select_best_youtube_trailer,
+        select_youtube_videos,
+        tmdb_service,
+    )
+
+    client, _ = tmdb_test_client
+    tmdb_service.clear_memory_cache()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(settings, "tmdb_read_access_token", "")
+
+    # 1. Verify strict YouTube key validation & ranking (Official Trailer > Unofficial Trailer > Official Teaser > Featurette)
+    raw_videos = [
+        {"site": "YouTube", "type": "Featurette", "official": True, "key": "featKey1234", "name": "Behind the Lens", "size": 1080},
+        {"site": "YouTube", "type": "Teaser", "official": True, "key": "teasKey1234", "name": "Official Teaser", "size": 1080},
+        {"site": "YouTube", "type": "Trailer", "official": False, "key": "fanTrl12345", "name": "Fan Cut Trailer", "size": 1080},
+        {"site": "YouTube", "type": "Trailer", "official": True, "key": "offTrl12345", "name": "Official Trailer", "size": 1080},
+        {"site": "YouTube", "type": "Trailer", "official": True, "key": "bad/key!<>", "name": "Invalid Key", "size": 1080},
+        {"site": "Vimeo", "type": "Trailer", "official": True, "key": "vimeo123456", "name": "Vimeo Trailer", "size": 1080},
+    ]
+    ranked = select_youtube_videos(raw_videos)
+    assert [v.youtube_key for v in ranked] == [
+        "offTrl12345",
+        "fanTrl12345",
+        "teasKey1234",
+        "featKey1234",
+    ]
+    # Teaser fallback works when no full Trailer is available
+    teaser_only = select_best_youtube_trailer(
+        [{"site": "YouTube", "type": "Teaser", "official": True, "key": "teasKey1234", "name": "Official Teaser"}],
+        allow_teaser_fallback=True,
+    )
+    assert teaser_only is not None
+    assert teaser_only.youtube_key == "teasKey1234"
+    assert teaser_only.video_type == "Teaser"
+
+    # 2. Paginated/searched TMDB movie accessed directly via /movies/tmdb-{id} AND /tmdb/movies/tmdb-{id}/trailer
+    monkeypatch.setattr(
+        tmdb_service,
+        "fetch_movie_bundle",
+        lambda tid: {
+            "id": tid,
+            "title": "Dune: Part Two",
+            "overview": "Paul Atreides unites with Chani and the Fremen.",
+            "tagline": "Long live the fighters.",
+            "release_date": "2024-02-27",
+            "runtime": 166,
+            "vote_average": 8.3,
+            "poster_path": "/dune2.jpg",
+            "backdrop_path": "/dune2_bg.jpg",
+            "original_language": "en",
+            "genres": [{"id": 878, "name": "Science Fiction"}, {"id": 12, "name": "Adventure"}],
+            "credits": {
+                "cast": [{"name": "Timothee Chalamet"}, {"name": "Zendaya"}],
+                "crew": [{"job": "Director", "name": "Denis Villeneuve"}],
+            },
+            "videos": {"results": raw_videos},
+        },
+    )
+
+    # Direct trailer request using tmdb-{id} (as triggered from Discover pagination/search cards)
+    tr_res = client.get("/api/v1/tmdb/movies/tmdb-693134/trailer")
+    assert tr_res.status_code == 200
+    tr_body = tr_res.json()
+    assert tr_body["available"] is True
+    assert tr_body["youtube_key"] == "offTrl12345"
+    assert tr_body["official"] is True
+    assert tr_body["video_type"] == "Trailer"
+    assert len(tr_body["videos"]) == 4
+
+    # Full details request returns all metadata + ranked videos array
+    det_res = client.get("/api/v1/movies/tmdb-693134")
+    assert det_res.status_code == 200
+    det_body = det_res.json()
+    assert det_body["movie"]["title"] == "Dune: Part Two"
+    assert det_body["movie"]["director"] == "Denis Villeneuve"
+    assert det_body["movie"]["runtime"] == "166 min"
+    assert det_body["movie"]["release_date"] == "2024-02-27"
+    assert det_body["movie"]["cast"] == ["Timothee Chalamet", "Zendaya"]
+    assert len(det_body["videos"]) == 4
+    assert det_body["videos"][0]["youtube_key"] == "offTrl12345"
+
+    # 3. Movie with no director & no videos returns graceful fallbacks (never invents IDs)
+    monkeypatch.setattr(
+        tmdb_service,
+        "fetch_movie_bundle",
+        lambda tid: {
+            "id": tid,
+            "title": "Untitled Indie Short",
+            "overview": "An archival film with no trailer.",
+            "tagline": "",
+            "release_date": "2026-01-15",
+            "runtime": 0,
+            "vote_average": 0.0,
+            "poster_path": None,
+            "backdrop_path": None,
+            "original_language": "en",
+            "genres": [{"id": 18, "name": "Drama"}],
+            "credits": {"cast": [], "crew": []},
+            "videos": {"results": []},
+        },
+    )
+    monkeypatch.setattr(tmdb_service, "fetch_movie_videos", lambda tid: [])
+
+    no_tr = client.get("/api/v1/tmdb/movies/tmdb-999404/trailer")
+    assert no_tr.status_code == 200
+    assert no_tr.json()["available"] is False
+    assert no_tr.json()["youtube_key"] is None
+    assert no_tr.json()["message"] == "Trailer currently unavailable."
+    assert no_tr.json()["videos"] == []
+
+    no_det = client.get("/api/v1/movies/tmdb-999404")
+    assert no_det.status_code == 200
+    assert no_det.json()["movie"]["director"] == "Not listed"
+    assert no_det.json()["movie"]["runtime"] == "Runtime unavailable"
+    assert no_det.json()["videos"] == []

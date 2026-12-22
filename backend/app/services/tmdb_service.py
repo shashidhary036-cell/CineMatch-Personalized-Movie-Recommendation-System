@@ -33,6 +33,14 @@ from app.models import Movie
 logger = logging.getLogger(__name__)
 
 YOUTUBE_EMBED_TEMPLATE = "https://www.youtube.com/embed/{key}"
+SAFE_YOUTUBE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+ALLOWED_VIDEO_TYPES: dict[str, int] = {
+    "trailer": 5,
+    "teaser": 4,
+    "featurette": 3,
+    "clip": 2,
+    "behind the scenes": 1,
+}
 
 # Official TMDB genre IDs mapped to CineMatch canonical names (Science Fiction -> Sci-Fi)
 TMDB_GENRE_ID_MAP: dict[int, str] = {
@@ -249,6 +257,23 @@ class TrailerInfo:
     name: str
     official: bool
     embed_url: str
+    video_type: str = "Trailer"
+    size: int | None = None
+    published_at: str | None = None
+
+
+@dataclass(frozen=True)
+class VideoInfo:
+    """Normalized YouTube video metadata returned from TMDB `/videos`."""
+
+    youtube_key: str
+    name: str
+    site: str
+    type: str
+    official: bool
+    size: int | None
+    published_at: str | None
+    embed_url: str
 
 
 class TMDBRateLimitError(Exception):
@@ -278,41 +303,105 @@ def build_tmdb_image_url(path: str | None, size: str = "w500") -> str | None:
     return f"{base}/{size}{cleaned}"
 
 
-def select_best_youtube_trailer(videos: list[dict[str, Any]]) -> TrailerInfo | None:
+def _is_valid_youtube_key(raw_key: Any) -> str | None:
+    key = str(raw_key or "").strip()
+    if not key or not SAFE_YOUTUBE_KEY_RE.fullmatch(key):
+        return None
+    return key
+
+
+def select_youtube_videos(videos: list[dict[str, Any]], max_items: int = 8) -> list[VideoInfo]:
+    """Extract, validate, deduplicate, and rank YouTube videos from TMDB `/videos`.
+
+    Priority order:
+    1. Official Trailer
+    2. Unofficial Trailer
+    3. Official Teaser
+    4. Unofficial Teaser
+    5. Featurette / Clip / Behind the Scenes (official prioritized)
+    6. Resolution (`size`) and newest `published_at`
+
+    Strictly validates YouTube keys and never invents or guesses video IDs.
+    """
+    candidates: list[tuple[tuple[int, int, int, str], VideoInfo]] = []
+    seen_keys: set[str] = set()
+
+    for video in videos or []:
+        site = str(video.get("site") or "").strip()
+        if site.lower() != "youtube":
+            continue
+        raw_type = str(video.get("type") or "").strip()
+        type_rank = ALLOWED_VIDEO_TYPES.get(raw_type.lower(), 0)
+        if type_rank == 0:
+            continue
+        key = _is_valid_youtube_key(video.get("key"))
+        if not key or key in seen_keys:
+            continue
+        seen_keys.add(key)
+
+        official = bool(video.get("official"))
+        raw_size = video.get("size")
+        size = int(raw_size) if isinstance(raw_size, int) and raw_size > 0 else None
+        published_at = str(video.get("published_at") or "").strip() or None
+        name = str(video.get("name") or f"{raw_type}").strip()
+
+        sort_key = (
+            type_rank,
+            1 if official else 0,
+            size or 0,
+            published_at or "",
+        )
+        candidates.append(
+            (
+                sort_key,
+                VideoInfo(
+                    youtube_key=key,
+                    name=name,
+                    site="YouTube",
+                    type=raw_type,
+                    official=official,
+                    size=size,
+                    published_at=published_at,
+                    embed_url=YOUTUBE_EMBED_TEMPLATE.format(key=key),
+                ),
+            )
+        )
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in candidates[:max_items]]
+
+
+def select_best_youtube_trailer(
+    videos: list[dict[str, Any]],
+    allow_teaser_fallback: bool = False,
+) -> TrailerInfo | None:
     """Select the best YouTube trailer from TMDB `/videos` results.
 
     Rules:
-    - Site must be YouTube.
-    - Type must be Trailer.
-    - Official = True is strictly prioritized when available.
-    - Never fabricates or guesses fake YouTube IDs; returns None if unavailable.
+    - Site must be YouTube with a valid key (never invents fake IDs).
+    - Strictly prioritizes Official Trailers (`type == Trailer`, `official == True`).
+    - When `allow_teaser_fallback=True` and no Trailer exists, falls back to the
+      best official/available YouTube Teaser returned by TMDB.
     """
-    candidates: list[dict[str, Any]] = []
-    for video in videos or []:
-        site = str(video.get("site") or "").strip().lower()
-        vtype = str(video.get("type") or "").strip().lower()
-        key = str(video.get("key") or "").strip()
-        if site == "youtube" and vtype == "trailer" and key:
-            candidates.append(video)
+    ranked = select_youtube_videos(videos, max_items=20)
+    trailers = [v for v in ranked if v.type.lower() == "trailer"]
+    chosen = trailers[0] if trailers else None
 
-    if not candidates:
+    if chosen is None and allow_teaser_fallback:
+        teasers = [v for v in ranked if v.type.lower() == "teaser"]
+        chosen = teasers[0] if teasers else None
+
+    if chosen is None:
         return None
 
-    candidates.sort(
-        key=lambda v: (
-            1 if bool(v.get("official")) else 0,
-            int(v.get("size") or 0),
-            str(v.get("published_at") or ""),
-        ),
-        reverse=True,
-    )
-    best = candidates[0]
-    key = str(best["key"]).strip()
     return TrailerInfo(
-        youtube_key=key,
-        name=str(best.get("name") or "Official Trailer").strip(),
-        official=bool(best.get("official")),
-        embed_url=YOUTUBE_EMBED_TEMPLATE.format(key=key),
+        youtube_key=chosen.youtube_key,
+        name=chosen.name or "Official Trailer",
+        official=chosen.official,
+        embed_url=chosen.embed_url,
+        video_type=chosen.type,
+        size=chosen.size,
+        published_at=chosen.published_at,
     )
 
 
@@ -547,7 +636,7 @@ class TMDBService:
         return data
 
     def fetch_movie_videos(self, tmdb_id: int) -> list[dict[str, Any]]:
-        """Fetch videos from TMDB `/movie/{id}/videos`."""
+        """Fetch videos from TMDB `/movie/{id}/videos` with international fallback."""
         cache_key = f"movie_videos:{tmdb_id}"
         cached = self._get_cached(cache_key)
         if cached is not None:
@@ -555,6 +644,18 @@ class TMDBService:
 
         data = self._request_json(f"/movie/{tmdb_id}/videos", params={"language": "en-US"})
         results = list(data.get("results") or [])
+
+        # If en-US has no YouTube trailers/teasers, query all languages for international films
+        if not select_best_youtube_trailer(results, allow_teaser_fallback=True):
+            try:
+                all_lang = self._request_json(f"/movie/{tmdb_id}/videos")
+                extra = list(all_lang.get("results") or [])
+                if extra:
+                    seen = {str(v.get("key") or "") for v in results}
+                    results.extend(v for v in extra if str(v.get("key") or "") not in seen)
+            except (TMDBRateLimitError, TMDBRequestError):
+                pass
+
         self._set_cached(cache_key, results, ttl_seconds=1800.0)
         return results
 
@@ -612,7 +713,7 @@ class TMDBService:
 
     def _needs_full_detail_hydration(self, movie: Movie) -> bool:
         """Return True if a list-imported movie still needs full credits/runtime/trailer hydration."""
-        return movie.director == "TMDB Verified" or not (movie.cast or [])
+        return movie.director == "TMDB Verified"
 
     def enrich_movie(
         self,
@@ -676,8 +777,15 @@ class TMDBService:
                 if str(member.get("job") or "").lower() == "director" and member.get("name")
             ]
 
-            videos = (bundle.get("videos") or {}).get("results") or []
-            trailer = select_best_youtube_trailer(videos)
+            videos = list((bundle.get("videos") or {}).get("results") or [])
+            if not select_best_youtube_trailer(videos, allow_teaser_fallback=True):
+                try:
+                    videos = self.fetch_movie_videos(tmdb_id)
+                except (TMDBRateLimitError, TMDBRequestError):
+                    pass
+            else:
+                self._set_cached(f"movie_videos:{tmdb_id}", videos, ttl_seconds=1800.0)
+            trailer = select_best_youtube_trailer(videos, allow_teaser_fallback=True)
 
             if poster_url:
                 movie.poster_url = poster_url
@@ -700,6 +808,8 @@ class TMDBService:
                 movie.cast = cast_names
             if directors:
                 movie.director = ", ".join(directors[:2])
+            elif movie.director == "TMDB Verified":
+                movie.director = "Not listed"
             if isinstance(vote_avg, (int, float)) and vote_avg > 0:
                 movie.rating = round(float(vote_avg), 1)
 
@@ -717,6 +827,71 @@ class TMDBService:
             db.commit()
             db.refresh(movie)
             return True
+
+    def get_videos_for_movie(
+        self,
+        db: Session,
+        movie: Movie,
+        force_refresh: bool = False,
+    ) -> list[VideoInfo]:
+        """Return all valid, ranked YouTube videos from TMDB for a movie (cached)."""
+        if not self.is_configured:
+            if movie.trailer_youtube_key:
+                key = _is_valid_youtube_key(movie.trailer_youtube_key)
+                if key:
+                    return [
+                        VideoInfo(
+                            youtube_key=key,
+                            name=movie.trailer_name or f"{movie.title} — Trailer",
+                            site="YouTube",
+                            type="Trailer",
+                            official=bool(movie.trailer_official),
+                            size=None,
+                            published_at=None,
+                            embed_url=YOUTUBE_EMBED_TEMPLATE.format(key=key),
+                        )
+                    ]
+            return []
+
+        if movie.tmdb_id is None:
+            self.enrich_movie(db, movie, force=force_refresh)
+        if movie.tmdb_id is None:
+            return []
+
+        cache_key = f"movie_videos:{movie.tmdb_id}"
+        if force_refresh:
+            with self._cache_lock:
+                self._memory_cache.pop(cache_key, None)
+
+        try:
+            raw_videos = self.fetch_movie_videos(movie.tmdb_id)
+        except (TMDBRateLimitError, TMDBRequestError):
+            if movie.trailer_youtube_key:
+                key = _is_valid_youtube_key(movie.trailer_youtube_key)
+                if key:
+                    return [
+                        VideoInfo(
+                            youtube_key=key,
+                            name=movie.trailer_name or f"{movie.title} — Trailer",
+                            site="YouTube",
+                            type="Trailer",
+                            official=bool(movie.trailer_official),
+                            size=None,
+                            published_at=None,
+                            embed_url=YOUTUBE_EMBED_TEMPLATE.format(key=key),
+                        )
+                    ]
+            return []
+
+        ranked = select_youtube_videos(raw_videos)
+        best = select_best_youtube_trailer(raw_videos, allow_teaser_fallback=True)
+        if best is not None and movie.trailer_youtube_key != best.youtube_key:
+            movie.trailer_youtube_key = best.youtube_key
+            movie.trailer_name = best.name
+            movie.trailer_official = best.official
+            db.add(movie)
+            db.commit()
+        return ranked
 
     def get_trailer_for_movie(
         self,
@@ -756,7 +931,7 @@ class TMDBService:
         except (TMDBRateLimitError, TMDBRequestError):
             return None
 
-        trailer = select_best_youtube_trailer(videos)
+        trailer = select_best_youtube_trailer(videos, allow_teaser_fallback=True)
         if trailer is not None:
             movie.trailer_youtube_key = trailer.youtube_key
             movie.trailer_name = trailer.name
@@ -957,8 +1132,15 @@ class TMDBService:
             for m in (credits.get("crew") or [])
             if str(m.get("job") or "").lower() == "director" and m.get("name")
         ]
-        videos = (bundle.get("videos") or {}).get("results") or []
-        trailer = select_best_youtube_trailer(videos)
+        videos = list((bundle.get("videos") or {}).get("results") or [])
+        if not select_best_youtube_trailer(videos, allow_teaser_fallback=True):
+            try:
+                videos = self.fetch_movie_videos(tmdb_id)
+            except (TMDBRateLimitError, TMDBRequestError):
+                pass
+        else:
+            self._set_cached(f"movie_videos:{tmdb_id}", videos, ttl_seconds=1800.0)
+        trailer = select_best_youtube_trailer(videos, allow_teaser_fallback=True)
         runtime_mins = bundle.get("runtime")
         vote = bundle.get("vote_average")
         orig_lang = str(bundle.get("original_language") or "en").lower()
@@ -969,9 +1151,9 @@ class TMDBService:
             year=year,
             genre=primary_genre,
             genres=genres_ordered,
-            rating=round(float(vote), 1) if isinstance(vote, (int, float)) and vote > 0 else 7.5,
-            runtime=f"{runtime_mins} min" if isinstance(runtime_mins, int) and runtime_mins > 0 else "Feature Film",
-            director=", ".join(directors[:2]) if directors else "TMDB Verified",
+            rating=round(float(vote), 1) if isinstance(vote, (int, float)) and vote > 0 else 0.0,
+            runtime=f"{runtime_mins} min" if isinstance(runtime_mins, int) and runtime_mins > 0 else "Runtime unavailable",
+            director=", ".join(directors[:2]) if directors else "Not listed",
             cast=cast_names,
             language=LANGUAGE_CODE_MAP.get(orig_lang, "International"),
             moods=[],

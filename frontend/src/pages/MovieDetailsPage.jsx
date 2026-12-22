@@ -43,10 +43,12 @@ export default function MovieDetailsPage() {
 
   const [movie, setMovie] = useState(null);
   const [similarMovies, setSimilarMovies] = useState([]);
+  const [videos, setVideos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [backdropFailed, setBackdropFailed] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
+  const [selectedVideo, setSelectedVideo] = useState(null);
 
   const [score, setScore] = useState(0);
   const [note, setNote] = useState("");
@@ -58,12 +60,14 @@ export default function MovieDetailsPage() {
     setLoadError("");
     setBackdropFailed(false);
     setTrailerOpen(false);
+    setSelectedVideo(null);
     moviesApi
       .getDetails(id)
       .then((res) => {
         if (active) {
           setMovie(res.movie);
           setSimilarMovies(res.similarMovies);
+          setVideos(res.videos || []);
         }
       })
       .catch((err) => {
@@ -108,7 +112,16 @@ export default function MovieDetailsPage() {
 
   const saved = isInWatchlist(movie.id);
   const watched = isWatched(movie.id);
-  const formattedRelease = movie.releaseDate || String(movie.year);
+  const formattedRelease = movie.releaseDate || (movie.year ? String(movie.year) : "Release date TBA");
+  const directorLabel =
+    movie.director && movie.director !== "TMDB Verified" ? movie.director : "Not listed";
+  const castList = Array.isArray(movie.cast) ? movie.cast.filter(Boolean) : [];
+  const hasRating = Number(movie.rating) > 0;
+
+  const openVideoInModal = (video = null) => {
+    setSelectedVideo(video);
+    setTrailerOpen(true);
+  };
 
   const handleSaveRating = async (event) => {
     event.preventDefault();
@@ -239,11 +252,21 @@ export default function MovieDetailsPage() {
                   </span>
                   <div>
                     <p className="font-display text-lg font-bold text-white">
-                      {Number(movie.rating).toFixed(1)}{" "}
-                      <span className="text-xs font-normal text-slate-400">/ 10</span>
+                      {hasRating ? (
+                        <>
+                          {Number(movie.rating).toFixed(1)}{" "}
+                          <span className="text-xs font-normal text-slate-400">/ 10</span>
+                        </>
+                      ) : (
+                        <span className="text-sm font-semibold text-slate-300">NR</span>
+                      )}
                     </p>
                     <p className="text-[11px] text-slate-400">
-                      {movie.tmdbSyncedAt ? "TMDB Rating" : "Catalog Rating"}
+                      {hasRating
+                        ? movie.tmdbSyncedAt
+                          ? "TMDB Rating"
+                          : "Catalog Rating"
+                        : "Not yet rated"}
                     </p>
                   </div>
                 </div>
@@ -292,27 +315,38 @@ export default function MovieDetailsPage() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                <div className="glass-panel rounded-2xl p-4 space-y-1">
+                <div className="glass-panel rounded-2xl p-4 space-y-1.5">
                   <p className="text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                     <Film size={12} className="text-violet-400" />
                     Director
                   </p>
-                  <p className="text-sm font-semibold text-white">{movie.director}</p>
+                  <p className="text-sm font-semibold text-white">{directorLabel}</p>
                 </div>
-                <div className="glass-panel rounded-2xl p-4 space-y-1">
+                <div className="glass-panel rounded-2xl p-4 space-y-2">
                   <p className="text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                     <Users size={12} className="text-blue-400" />
-                    Cast
+                    Top Cast
                   </p>
-                  <p className="text-sm font-medium text-slate-200">
-                    {(movie.cast || []).join(", ")}
-                  </p>
+                  {castList.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {castList.map((actor) => (
+                        <span
+                          key={actor}
+                          className="rounded-lg bg-white/[0.06] border border-white/10 px-2.5 py-0.5 text-xs text-slate-200"
+                        >
+                          {actor}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400">Cast information unavailable.</p>
+                  )}
                 </div>
               </div>
 
               {/* Action Buttons including Watch Trailer */}
               <div className="flex flex-wrap items-center gap-3 pt-1">
-                <Button size="lg" onClick={() => setTrailerOpen(true)}>
+                <Button size="lg" onClick={() => openVideoInModal(null)}>
                   <Play size={16} className="fill-white" />
                   Watch Trailer
                 </Button>
@@ -347,6 +381,74 @@ export default function MovieDetailsPage() {
       </section>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 space-y-14">
+        {/* Available Trailers & Videos from TMDB */}
+        <section className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+            <div>
+              <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-violet-300">
+                TMDB Video Library
+              </p>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                Trailers &amp; Videos
+              </h2>
+            </div>
+            <p className="text-xs text-slate-400">
+              {videos.length > 0
+                ? `${videos.length} verified YouTube ${videos.length === 1 ? "video" : "videos"} available — plays in-app`
+                : "Official YouTube trailers are fetched live from TMDB when available."}
+            </p>
+          </div>
+
+          {videos.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {videos.slice(0, 6).map((vid) => (
+                <button
+                  key={vid.youtube_key}
+                  type="button"
+                  onClick={() => openVideoInModal(vid)}
+                  className="group text-left rounded-2xl border border-white/10 bg-[#10111c] overflow-hidden transition hover:border-violet-400/50 hover:-translate-y-0.5 cursor-pointer"
+                >
+                  <div className="relative aspect-video bg-[#080912] overflow-hidden">
+                    <img
+                      src={`https://i.ytimg.com/vi/${encodeURIComponent(vid.youtube_key)}/hqdefault.jpg`}
+                      alt={vid.name}
+                      loading="lazy"
+                      className="h-full w-full object-cover opacity-85 transition duration-300 group-hover:scale-105 group-hover:opacity-100"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                    <span className="absolute inset-0 m-auto inline-flex h-12 w-12 items-center justify-center rounded-full accent-gradient text-white shadow-lg transition group-hover:scale-110">
+                      <Play size={18} className="fill-white ml-0.5" />
+                    </span>
+                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                      <span className="rounded-md bg-black/75 backdrop-blur-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-slate-200">
+                        {vid.type}
+                      </span>
+                      {vid.official && (
+                        <span className="rounded-md bg-violet-500/80 px-2 py-0.5 text-[10px] font-mono font-semibold text-white">
+                          Official
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-3.5 space-y-1">
+                    <p className="text-sm font-semibold text-white line-clamp-1 group-hover:text-violet-200 transition">
+                      {vid.name}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-400">
+                      YouTube{vid.size ? ` · ${vid.size}p` : ""}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="glass-panel rounded-2xl px-5 py-4 text-xs text-slate-400 flex items-center gap-2.5">
+              <Film size={15} className="text-slate-500 shrink-0" />
+              <span>Trailer currently unavailable. No official YouTube videos were returned by TMDB for this movie.</span>
+            </div>
+          )}
+        </section>
+
         <section className="glass-panel rounded-3xl p-6 sm:p-8 space-y-5 border-violet-400/20">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -436,7 +538,12 @@ export default function MovieDetailsPage() {
       <TrailerModal
         movie={movie}
         open={trailerOpen}
-        onClose={() => setTrailerOpen(false)}
+        initialVideo={selectedVideo}
+        preloadedVideos={videos}
+        onClose={() => {
+          setTrailerOpen(false);
+          setSelectedVideo(null);
+        }}
       />
     </div>
   );

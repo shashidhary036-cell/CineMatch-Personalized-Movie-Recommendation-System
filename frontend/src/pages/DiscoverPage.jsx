@@ -20,6 +20,7 @@ import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import CatalogueCard from "../components/movies/CatalogueCard";
 import MovieCard from "../components/movies/MovieCard";
+import TrailerModal from "../components/movies/TrailerModal";
 import { DECADES, GENRES } from "../constants/catalog";
 import { extractApiError, moviesApi, tmdbApi } from "../services/apiClient";
 
@@ -73,7 +74,7 @@ function dedupeByTmdbId(existing, incoming) {
   return merged;
 }
 
-function CatalogueRowShelf({ section, onExploreSection }) {
+function CatalogueRowShelf({ section, onExploreSection, onWatchTrailer }) {
   const scrollRef = useRef(null);
 
   const scrollRow = (dir) => {
@@ -136,7 +137,12 @@ function CatalogueRowShelf({ section, onExploreSection }) {
         className="flex gap-4 overflow-x-auto pb-3 snap-x snap-mandatory scrollbar-thin"
       >
         {section.results.map((item) => (
-          <CatalogueCard key={`${section.section}-${item.tmdbId}`} item={item} compact />
+          <CatalogueCard
+            key={`${section.section}-${item.tmdbId}`}
+            item={item}
+            compact
+            onWatchTrailer={onWatchTrailer}
+          />
         ))}
       </div>
     </section>
@@ -189,6 +195,7 @@ export default function DiscoverPage() {
   const [localLoading, setLocalLoading] = useState(false);
   const [localLoadingMore, setLocalLoadingMore] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [trailerMovie, setTrailerMovie] = useState(null);
 
   const sentinelRef = useRef(null);
   const isSearchMode = query.trim().length >= 2 && activeTab !== "local";
@@ -623,6 +630,7 @@ export default function DiscoverPage() {
                 key={sec.section}
                 section={sec}
                 onExploreSection={(key) => selectTab(key)}
+                onWatchTrailer={(item) => setTrailerMovie(item)}
               />
             ))
           )}
@@ -672,7 +680,11 @@ export default function DiscoverPage() {
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
                 {gridItems.map((item) => (
-                  <CatalogueCard key={`grid-${item.tmdbId}`} item={item} />
+                  <CatalogueCard
+                    key={`grid-${item.tmdbId}`}
+                    item={item}
+                    onWatchTrailer={(selected) => setTrailerMovie(selected)}
+                  />
                 ))}
               </div>
 
@@ -850,6 +862,12 @@ export default function DiscoverPage() {
           )}
         </div>
       )}
+
+      <TrailerModal
+        movie={trailerMovie}
+        open={Boolean(trailerMovie)}
+        onClose={() => setTrailerMovie(null)}
+      />
     </div>
   );
 }

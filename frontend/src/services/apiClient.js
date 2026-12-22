@@ -131,6 +131,7 @@ export const moviesApi = {
     return {
       movie: normalizeMovie(data.movie),
       similarMovies: (data.similar_movies || []).map(normalizeMovie),
+      videos: data.videos || [],
     };
   },
   async getSimilar(movieIdentifier, limit = 5) {
@@ -253,6 +254,7 @@ function normalizeCatalogueItem(item) {
   return {
     ...item,
     tmdbId: item.tmdb_id,
+    localSlug: item.local_slug || null,
     posterUrl: toProxiedTmdbImageUrl(item.poster_url),
     backdropUrl: toProxiedTmdbImageUrl(item.backdrop_url),
     releaseDate: item.release_date || null,

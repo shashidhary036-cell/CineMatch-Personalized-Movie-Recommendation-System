@@ -22,6 +22,7 @@ from app.schemas.tmdb import (
     TMDBSearchResponse,
     TMDBStatusResponse,
     TMDBSyncResponse,
+    TMDBVideoOut,
     TrailerResponse,
 )
 from app.services.tmdb_service import (
@@ -150,6 +151,45 @@ def get_movie_trailer(
         )
 
     trailer = tmdb_service.get_trailer_for_movie(db, movie, force_refresh=refresh)
+    raw_videos = tmdb_service.get_videos_for_movie(db, movie, force_refresh=refresh)
+    video_items = [
+        TMDBVideoOut(
+            youtube_key=v.youtube_key,
+            name=v.name,
+            site=v.site,
+            type=v.type,
+            official=v.official,
+            size=v.size,
+            published_at=v.published_at,
+            embed_url=v.embed_url,
+        )
+        for v in raw_videos
+    ]
+
+    if trailer is None and video_items:
+        # Only non-trailer/teaser clips exist; keep trailer available=False unless Trailer/Teaser
+        playable = next(
+            (v for v in video_items if v.type.lower() in {"trailer", "teaser"}),
+            None,
+        )
+        if playable is not None:
+            return TrailerResponse(
+                movie_id=movie.id,
+                title=movie.title,
+                available=True,
+                youtube_key=playable.youtube_key,
+                embed_url=playable.embed_url,
+                name=playable.name,
+                official=playable.official,
+                video_type=playable.type,
+                message=(
+                    f"Official {playable.type.lower()} available."
+                    if playable.official
+                    else f"{playable.type} available."
+                ),
+                videos=video_items,
+            )
+
     if trailer is None:
         return TrailerResponse(
             movie_id=movie.id,
@@ -159,8 +199,13 @@ def get_movie_trailer(
             embed_url=None,
             name=None,
             official=None,
+            video_type=None,
             message="Trailer currently unavailable.",
+            videos=video_items,
         )
+
+    matched_video = next((v for v in video_items if v.youtube_key == trailer.youtube_key), None)
+    resolved_type = matched_video.type if matched_video else trailer.video_type
 
     return TrailerResponse(
         movie_id=movie.id,
@@ -170,7 +215,13 @@ def get_movie_trailer(
         embed_url=trailer.embed_url,
         name=trailer.name,
         official=trailer.official,
-        message="Official trailer available." if trailer.official else "Trailer available.",
+        video_type=resolved_type,
+        message=(
+            f"Official {resolved_type.lower()} available."
+            if trailer.official
+            else f"{resolved_type} available."
+        ),
+        videos=video_items,
     )
 
 

@@ -259,3 +259,84 @@ def test_tmdb_image_proxy_validation_and_caching(tmdb_test_client, monkeypatch):
     assert r2.content == fake_jpeg
     assert r2.headers["x-cinematch-image-cache"] == "HIT"
     assert calls["count"] == 1
+
+
+def test_tmdb_catalog_import_and_lazy_detail_enrichment(tmdb_test_client, monkeypatch):
+    from app.services.tmdb_service import tmdb_service
+
+    client, _ = tmdb_test_client
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(settings, "tmdb_read_access_token", "")
+
+    sample_list = [
+        {
+            "id": 990001,
+            "title": "Arrival of Stars",
+            "overview": "A deep-space odyssey through gravitational anomalies.",
+            "poster_path": "/stars_poster.jpg",
+            "backdrop_path": "/stars_bg.jpg",
+            "release_date": "2022-11-04",
+            "genre_ids": [878, 53],
+            "vote_average": 8.4,
+            "original_language": "en",
+        },
+        {
+            "id": 990002,
+            "title": "Interstellar",  # Duplicate of existing seeded movie -> must skip
+            "overview": "Duplicate check.",
+            "poster_path": "/dup.jpg",
+            "backdrop_path": "/dup_bg.jpg",
+            "release_date": "2014-11-05",
+            "genre_ids": [878, 18],
+            "vote_average": 8.7,
+            "original_language": "en",
+        },
+    ]
+
+    monkeypatch.setattr(tmdb_service, "fetch_tmdb_list", lambda endpoint, params=None: sample_list)
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "maya.lin@cinematch.edu", "password": "cinematch2026"},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    imp = client.post("/api/v1/tmdb/import-catalog?target_count=25", headers=headers)
+    assert imp.status_code == 200
+    body = imp.json()
+    assert body["configured"] is True
+    assert body["imported_count"] == 1
+    assert body["total_movies"] == 19
+
+    # Verify canonical genre normalization ("Science Fiction" -> "Sci-Fi") and lazy detail hydration
+    fake_bundle = {
+        "id": 990001,
+        "title": "Arrival of Stars",
+        "overview": "Full enriched overview.",
+        "tagline": "Beyond the event horizon.",
+        "release_date": "2022-11-04",
+        "runtime": 142,
+        "vote_average": 8.4,
+        "poster_path": "/stars_poster.jpg",
+        "backdrop_path": "/stars_bg.jpg",
+        "genres": [{"id": 878, "name": "Science Fiction"}, {"id": 53, "name": "Thriller"}],
+        "credits": {
+            "cast": [{"name": "Rebecca Ferguson"}, {"name": "Oscar Isaac"}],
+            "crew": [{"job": "Director", "name": "Denis Villeneuve"}],
+        },
+        "videos": {
+            "results": [
+                {"site": "YouTube", "type": "Trailer", "official": True, "key": "xyz987654", "name": "Official Trailer"}
+            ]
+        },
+    }
+    monkeypatch.setattr(tmdb_service, "fetch_movie_bundle", lambda tid: fake_bundle)
+
+    det = client.get("/api/v1/movies/arrival-of-stars")
+    assert det.status_code == 200
+    movie = det.json()["movie"]
+    assert movie["genre"] == "Sci-Fi"
+    assert movie["director"] == "Denis Villeneuve"
+    assert movie["runtime"] == "142 min"
+    assert "Rebecca Ferguson" in movie["cast"]
+    assert movie["trailer_youtube_key"] == "xyz987654"

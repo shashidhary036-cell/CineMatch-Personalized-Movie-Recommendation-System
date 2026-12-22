@@ -53,17 +53,19 @@ def list_movies(
         default="rating_desc",
         pattern="^(rating_desc|year_desc|year_asc|title_asc)$",
     ),
-    limit: int = Query(default=100, ge=1, le=200),
+    limit: int = Query(default=100, ge=1, le=300),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> MovieListResponse:
     movies = list(db.scalars(select(Movie)).all())
 
-    # Lazily enrich un-synced movies when TMDB API key/token is configured on backend
+    # Lazily enrich only a bounded batch of un-synced seed movies so large catalogs stay fast
     if tmdb_service.is_configured:
+        enriched_now = 0
         for movie in movies:
-            if movie.tmdb_synced_at is None:
-                tmdb_service.enrich_movie(db, movie, force=False)
+            if movie.tmdb_synced_at is None and enriched_now < 5:
+                if tmdb_service.enrich_movie(db, movie, force=False):
+                    enriched_now += 1
 
     if search and search.strip():
         needle = search.strip().lower()

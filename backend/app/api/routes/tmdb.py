@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.db.database import get_db
 from app.models import Movie, User
 from app.schemas.tmdb import (
+    TMDBImportCatalogResponse,
     TMDBSearchItemOut,
     TMDBSearchResponse,
     TMDBStatusResponse,
@@ -30,7 +31,7 @@ router = APIRouter(prefix="/tmdb", tags=["TMDB"])
 ALLOWED_IMAGE_SIZES = {"w185", "w342", "w500", "w780", "w1280"}
 SAFE_IMAGE_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$", re.IGNORECASE)
 _IMAGE_CACHE: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
-_IMAGE_CACHE_MAX_ITEMS = 96
+_IMAGE_CACHE_MAX_ITEMS = 300
 
 
 def _fetch_tmdb_image_bytes(target_url: str) -> tuple[bytes, str]:
@@ -198,6 +199,37 @@ def sync_catalog_with_tmdb(
         synced_count=synced,
         skipped_count=skipped,
         total_movies=len(movies),
+    )
+
+
+@router.post(
+    "/import-catalog",
+    response_model=TMDBImportCatalogResponse,
+    summary="Import diverse real movies from TMDB into the catalog without overwriting existing rows",
+)
+def import_tmdb_catalog(
+    target_count: int = Query(default=200, ge=20, le=300),
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TMDBImportCatalogResponse:
+    if not tmdb_service.is_configured:
+        total = db.scalar(select(func.count(Movie.id))) or 0
+        return TMDBImportCatalogResponse(
+            configured=False,
+            imported_count=0,
+            skipped_count=0,
+            total_movies=total,
+        )
+
+    imported, skipped, total_movies = tmdb_service.import_catalog_from_tmdb(
+        db=db,
+        target_count=target_count,
+    )
+    return TMDBImportCatalogResponse(
+        configured=True,
+        imported_count=imported,
+        skipped_count=skipped,
+        total_movies=total_movies,
     )
 
 

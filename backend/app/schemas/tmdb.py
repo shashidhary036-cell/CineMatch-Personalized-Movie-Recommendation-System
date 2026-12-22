@@ -26,6 +26,13 @@ class TMDBSyncResponse(BaseModel):
     total_movies: int
 
 
+class TMDBImportCatalogResponse(BaseModel):
+    configured: bool
+    imported_count: int
+    skipped_count: int
+    total_movies: int
+
+
 class TMDBSearchItemOut(BaseModel):
     tmdb_id: int
     title: str

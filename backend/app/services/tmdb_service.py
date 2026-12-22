@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -31,6 +32,112 @@ from app.models import Movie
 logger = logging.getLogger(__name__)
 
 YOUTUBE_EMBED_TEMPLATE = "https://www.youtube.com/embed/{key}"
+
+# Official TMDB genre IDs mapped to CineMatch canonical names (Science Fiction -> Sci-Fi)
+TMDB_GENRE_ID_MAP: dict[int, str] = {
+    878: "Sci-Fi",
+    53: "Thriller",
+    18: "Drama",
+    28: "Action",
+    80: "Crime",
+    9648: "Mystery",
+    16: "Animation",
+    14: "Fantasy",
+    10749: "Romance",
+    12: "Adventure",
+    35: "Comedy",
+    27: "Horror",
+    10751: "Family",
+    36: "History",
+    10752: "War",
+    10402: "Music",
+    99: "Documentary",
+    37: "Western",
+}
+
+CANONICAL_GENRES_SET: set[str] = {
+    "Sci-Fi",
+    "Thriller",
+    "Drama",
+    "Action",
+    "Crime",
+    "Mystery",
+    "Animation",
+    "Fantasy",
+    "Romance",
+    "Adventure",
+}
+
+DISCOVER_GENRE_IDS: list[int] = [878, 53, 18, 28, 80, 9648, 16, 14, 10749, 12]
+
+LANGUAGE_CODE_MAP: dict[str, str] = {
+    "en": "English",
+    "ko": "Korean",
+    "ja": "Japanese",
+    "fr": "French",
+    "es": "Spanish",
+    "hi": "Hindi",
+    "te": "Telugu",
+    "ta": "Tamil",
+    "de": "German",
+    "it": "Italian",
+    "zh": "Chinese",
+    "pt": "Portuguese",
+}
+
+GENRE_POSTER_THEMES: dict[str, dict[str, str]] = {
+    "Sci-Fi": {"from": "#0b1026", "via": "#1e1b4b", "to": "#060812", "accent": "#60a5fa", "glow": "#8b5cf6", "motif": "orbit"},
+    "Thriller": {"from": "#140f24", "via": "#271b45", "to": "#07070d", "accent": "#a78bfa", "glow": "#38bdf8", "motif": "prism"},
+    "Drama": {"from": "#1a1326", "via": "#312042", "to": "#080810", "accent": "#c084fc", "glow": "#60a5fa", "motif": "horizon"},
+    "Action": {"from": "#0f172a", "via": "#1e293b", "to": "#05070d", "accent": "#38bdf8", "glow": "#818cf8", "motif": "beam"},
+    "Crime": {"from": "#18101c", "via": "#2b1933", "to": "#07070c", "accent": "#f59e0b", "glow": "#8b5cf6", "motif": "bars"},
+    "Mystery": {"from": "#0e1224", "via": "#231942", "to": "#06070d", "accent": "#818cf8", "glow": "#22d3ee", "motif": "ring"},
+    "Animation": {"from": "#14102b", "via": "#3b1d5e", "to": "#080812", "accent": "#e879f9", "glow": "#38bdf8", "motif": "burst"},
+    "Fantasy": {"from": "#130f2c", "via": "#2e1a59", "to": "#07070f", "accent": "#a855f7", "glow": "#60a5fa", "motif": "eclipse"},
+    "Romance": {"from": "#241021", "via": "#441c3d", "to": "#09070d", "accent": "#f472b6", "glow": "#a78bfa", "motif": "horizon"},
+    "Adventure": {"from": "#0c1826", "via": "#1b334f", "to": "#06080f", "accent": "#34d399", "glow": "#60a5fa", "motif": "orbit"},
+}
+
+
+def _slugify_movie(title: str, year: int, existing_slugs: set[str]) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "movie"
+    base = base[:110]
+    if base not in existing_slugs:
+        existing_slugs.add(base)
+        return base
+    with_year = f"{base}-{year}"
+    if with_year not in existing_slugs:
+        existing_slugs.add(with_year)
+        return with_year
+    suffix = 2
+    while f"{with_year}-{suffix}" in existing_slugs:
+        suffix += 1
+    unique = f"{with_year}-{suffix}"
+    existing_slugs.add(unique)
+    return unique
+
+
+def _resolve_genres_from_ids(genre_ids: list[int] | None) -> tuple[str, list[str]]:
+    names: list[str] = []
+    for gid in genre_ids or []:
+        mapped = TMDB_GENRE_ID_MAP.get(int(gid))
+        if mapped and mapped not in names:
+            names.append(mapped)
+    if not names:
+        return "Drama", ["Drama"]
+    # Prioritize a canonical CineMatch genre as primary when available
+    primary = next((g for g in names if g in CANONICAL_GENRES_SET), names[0])
+    ordered = [primary, *[g for g in names if g != primary]]
+    return primary, ordered[:4]
+
+
+def _default_theme_for_genre(primary_genre: str) -> dict[str, str]:
+    return dict(
+        GENRE_POSTER_THEMES.get(
+            primary_genre,
+            {"from": "#111326", "via": "#1e1b4b", "to": "#07070d", "accent": "#8b5cf6", "glow": "#3b82f6", "motif": "beam"},
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -313,13 +420,17 @@ class TMDBService:
         ttl = timedelta(hours=max(1, settings.tmdb_cache_ttl_hours))
         return datetime.now(timezone.utc) - synced_at < ttl
 
+    def _needs_full_detail_hydration(self, movie: Movie) -> bool:
+        """Return True if a list-imported movie still needs full credits/runtime/trailer hydration."""
+        return movie.director == "TMDB Verified" or not (movie.cast or [])
+
     def enrich_movie(
         self,
         db: Session,
         movie: Movie,
         force: bool = False,
     ) -> bool:
-        """Enrich and cache a SQLite Movie record using TMDB data.
+        """Enrich and cache a Movie record using TMDB data.
 
         Returns True if the movie was updated from TMDB, False if skipped/cached/unavailable.
         Preserves existing local fields when TMDB omits a value.
@@ -329,7 +440,7 @@ class TMDBService:
 
         lock = self._get_movie_lock(movie.id)
         with lock:
-            if not force and self._is_cache_fresh(movie):
+            if not force and self._is_cache_fresh(movie) and not self._needs_full_detail_hydration(movie):
                 return False
 
             try:
@@ -463,6 +574,235 @@ class TMDBService:
             db.add(movie)
             db.commit()
         return trailer
+
+    def fetch_tmdb_list(self, endpoint: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Fetch a paginated list of movies from TMDB (/movie/popular, /movie/top_rated, /discover/movie)."""
+        if not self.is_configured:
+            return []
+        query = {"language": "en-US", "include_adult": "false", **(params or {})}
+        data = self._request_json(endpoint, params=query)
+        return list(data.get("results") or [])
+
+    def import_catalog_from_tmdb(
+        self,
+        db: Session,
+        target_count: int = 200,
+    ) -> tuple[int, int, int]:
+        """Expand the database catalog with diverse, real TMDB movies without overwriting existing rows.
+
+        Returns `(imported_count, skipped_count, total_movies)`.
+        """
+        existing_movies = list(db.scalars(select(Movie)).all())
+        if not self.is_configured:
+            return 0, len(existing_movies), len(existing_movies)
+
+        existing_tmdb_ids = {int(m.tmdb_id) for m in existing_movies if m.tmdb_id is not None}
+        existing_title_years = {(_normalize_title(m.title), int(m.year)) for m in existing_movies}
+        existing_slugs = {m.slug for m in existing_movies}
+
+        needed = max(0, target_count - len(existing_movies))
+        if needed == 0:
+            return 0, 0, len(existing_movies)
+
+        # Balanced multi-source TMDB queries: top-rated, popular, and all 10 CineMatch genres
+        sources: list[tuple[str, dict[str, Any], bool]] = [
+            ("/movie/top_rated", {"page": 1}, False),
+            ("/movie/top_rated", {"page": 2}, False),
+            ("/movie/top_rated", {"page": 3}, False),
+            ("/movie/popular", {"page": 1}, True),
+            ("/movie/popular", {"page": 2}, True),
+            ("/movie/popular", {"page": 3}, True),
+        ]
+        for gid in DISCOVER_GENRE_IDS:
+            sources.append(
+                (
+                    "/discover/movie",
+                    {
+                        "with_genres": str(gid),
+                        "sort_by": "vote_count.desc",
+                        "vote_count.gte": 400,
+                        "page": 1,
+                    },
+                    False,
+                )
+            )
+            sources.append(
+                (
+                    "/discover/movie",
+                    {
+                        "with_genres": str(gid),
+                        "sort_by": "vote_average.desc",
+                        "vote_count.gte": 800,
+                        "page": 1,
+                    },
+                    False,
+                )
+            )
+
+        imported = 0
+        skipped = 0
+        now_utc = datetime.now(timezone.utc)
+        new_records: list[Movie] = []
+
+        for endpoint, params, mark_trending in sources:
+            if imported >= needed:
+                break
+            try:
+                items = self.fetch_tmdb_list(endpoint, params=params)
+            except (TMDBRateLimitError, TMDBRequestError) as exc:
+                logger.warning("TMDB catalog import source %s failed: %s", endpoint, exc)
+                continue
+
+            for item in items:
+                if imported >= needed:
+                    break
+
+                raw_tmdb_id = item.get("id")
+                title = str(item.get("title") or "").strip()
+                overview = str(item.get("overview") or "").strip()
+                poster_path = item.get("poster_path")
+                release_date = str(item.get("release_date") or "").strip()
+
+                if (
+                    raw_tmdb_id is None
+                    or not title
+                    or not overview
+                    or not poster_path
+                    or len(release_date) < 4
+                    or not release_date[:4].isdigit()
+                ):
+                    skipped += 1
+                    continue
+
+                tmdb_id = int(raw_tmdb_id)
+                year = int(release_date[:4])
+                if year < 1920 or year > 2030:
+                    skipped += 1
+                    continue
+
+                norm_key = (_normalize_title(title), year)
+                if tmdb_id in existing_tmdb_ids or norm_key in existing_title_years:
+                    skipped += 1
+                    continue
+
+                primary_genre, genres_list = _resolve_genres_from_ids(item.get("genre_ids"))
+                vote = item.get("vote_average")
+                rating = round(float(vote), 1) if isinstance(vote, (int, float)) and vote > 0 else 7.5
+                orig_lang = str(item.get("original_language") or "en").lower()
+                language = LANGUAGE_CODE_MAP.get(orig_lang, "International")
+                slug = _slugify_movie(title, year, existing_slugs)
+
+                movie = Movie(
+                    slug=slug,
+                    title=title[:200],
+                    year=year,
+                    genre=primary_genre,
+                    genres=genres_list,
+                    rating=rating,
+                    runtime="Feature Film",
+                    director="TMDB Verified",
+                    cast=[],
+                    language=language,
+                    moods=[],
+                    tagline="",
+                    synopsis=overview,
+                    featured=False,
+                    trending=bool(mark_trending and imported < 12),
+                    tmdb_id=tmdb_id,
+                    poster_url=build_tmdb_image_url(poster_path, size="w500"),
+                    backdrop_url=build_tmdb_image_url(item.get("backdrop_path"), size="w1280"),
+                    release_date=release_date[:20],
+                    tmdb_synced_at=now_utc,
+                    poster_theme=_default_theme_for_genre(primary_genre),
+                )
+                new_records.append(movie)
+                existing_tmdb_ids.add(tmdb_id)
+                existing_title_years.add(norm_key)
+                imported += 1
+
+        if new_records:
+            db.add_all(new_records)
+            db.commit()
+
+        total_after = len(existing_movies) + imported
+        return imported, skipped, total_after
+
+    def import_single_movie_by_tmdb_id(self, db: Session, tmdb_id: int) -> tuple[Movie, bool]:
+        """Import a single movie by TMDB ID (or return existing movie if already in catalog).
+
+        Returns `(movie, created)`.
+        """
+        existing = db.scalar(select(Movie).where(Movie.tmdb_id == tmdb_id))
+        if existing is not None:
+            if self.is_configured and self._needs_full_detail_hydration(existing):
+                self.enrich_movie(db, existing, force=True)
+            return existing, False
+
+        bundle = self.fetch_movie_bundle(tmdb_id)
+        title = str(bundle.get("title") or "").strip()
+        if not title:
+            raise TMDBRequestError("TMDB movie bundle missing title.")
+
+        release_date = str(bundle.get("release_date") or "").strip()
+        year = int(release_date[:4]) if len(release_date) >= 4 and release_date[:4].isdigit() else 2024
+        existing_slugs = set(db.scalars(select(Movie.slug)).all())
+        slug = _slugify_movie(title, year, existing_slugs)
+
+        genres_raw = [
+            "Sci-Fi" if str(g.get("name")).strip() == "Science Fiction" else str(g.get("name")).strip()
+            for g in (bundle.get("genres") or [])
+            if g.get("name")
+        ]
+        primary_genre = next((g for g in genres_raw if g in CANONICAL_GENRES_SET), genres_raw[0] if genres_raw else "Drama")
+        genres_ordered = [primary_genre, *[g for g in genres_raw if g != primary_genre]][:4] or [primary_genre]
+
+        credits = bundle.get("credits") or {}
+        cast_names = [
+            str(m.get("name")).strip()
+            for m in (credits.get("cast") or [])[:8]
+            if m.get("name")
+        ]
+        directors = [
+            str(m.get("name")).strip()
+            for m in (credits.get("crew") or [])
+            if str(m.get("job") or "").lower() == "director" and m.get("name")
+        ]
+        videos = (bundle.get("videos") or {}).get("results") or []
+        trailer = select_best_youtube_trailer(videos)
+        runtime_mins = bundle.get("runtime")
+        vote = bundle.get("vote_average")
+        orig_lang = str(bundle.get("original_language") or "en").lower()
+
+        movie = Movie(
+            slug=slug,
+            title=title[:200],
+            year=year,
+            genre=primary_genre,
+            genres=genres_ordered,
+            rating=round(float(vote), 1) if isinstance(vote, (int, float)) and vote > 0 else 7.5,
+            runtime=f"{runtime_mins} min" if isinstance(runtime_mins, int) and runtime_mins > 0 else "Feature Film",
+            director=", ".join(directors[:2]) if directors else "TMDB Verified",
+            cast=cast_names,
+            language=LANGUAGE_CODE_MAP.get(orig_lang, "International"),
+            moods=[],
+            tagline=str(bundle.get("tagline") or "").strip()[:300],
+            synopsis=str(bundle.get("overview") or "No synopsis available.").strip(),
+            featured=False,
+            trending=False,
+            tmdb_id=tmdb_id,
+            poster_url=build_tmdb_image_url(bundle.get("poster_path"), size="w500"),
+            backdrop_url=build_tmdb_image_url(bundle.get("backdrop_path"), size="w1280"),
+            release_date=release_date[:20] if release_date else None,
+            trailer_youtube_key=trailer.youtube_key if trailer else None,
+            trailer_name=trailer.name if trailer else None,
+            trailer_official=trailer.official if trailer else None,
+            tmdb_synced_at=datetime.now(timezone.utc),
+            poster_theme=_default_theme_for_genre(primary_genre),
+        )
+        db.add(movie)
+        db.commit()
+        db.refresh(movie)
+        return movie, True
 
 
 tmdb_service = TMDBService()

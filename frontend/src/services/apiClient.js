@@ -133,6 +133,12 @@ export const moviesApi = {
       similarMovies: (data.similar_movies || []).map(normalizeMovie),
     };
   },
+  async getSimilar(movieIdentifier, limit = 5) {
+    const { data } = await apiClient.get(`/movies/${movieIdentifier}/similar`, {
+      params: { limit },
+    });
+    return (data || []).map(normalizeMovie);
+  },
 };
 
 export const ratingsApi = {

@@ -342,3 +342,35 @@ def test_qa_auth_security_watchlist_and_spectral_identities(qa_client):
         assert eig["leading_eigenvalue"] > 0
         vals = [pt["eigenvalue"] for pt in eig["spectrum"]]
         assert vals == sorted(vals, reverse=True)
+
+
+# ---------------------------------------------------------------------------
+# SCENARIO 8: Phase C Fingerprint Cache Invalidation & Backend Item Similarity
+# ---------------------------------------------------------------------------
+def test_qa_math_cache_invalidation_and_backend_similar_movies(qa_client):
+    client, _ = qa_client
+    _, headers = _register(client, "Cache Tester", "cache@qa.edu")
+
+    # Initial math analysis populates cache
+    m1 = client.get("/api/v1/math/analysis?latent_factors=4", headers=headers)
+    assert m1.status_code == 200
+    obs_before = m1.json()["rating_matrix"]["observed_count"]
+
+    # Repeat call returns identical cached snapshot
+    m2 = client.get("/api/v1/math/analysis?latent_factors=4", headers=headers)
+    assert m2.status_code == 200
+    assert m2.json()["rating_matrix"]["observed_count"] == obs_before
+
+    # Adding a new rating immediately invalidates fingerprint cache
+    save = client.post("/api/v1/ratings", headers=headers, json={"movie_id": 1, "score": 5, "note": "Cache test"})
+    assert save.status_code == 201
+    m3 = client.get("/api/v1/math/analysis?latent_factors=4", headers=headers)
+    assert m3.status_code == 200
+    assert m3.json()["rating_matrix"]["observed_count"] == obs_before + 1
+
+    # Backend Linear Algebra item similarity endpoint returns 5 ranked movies excluding anchor
+    sim = client.get("/api/v1/movies/interstellar/similar?limit=5")
+    assert sim.status_code == 200
+    sim_movies = sim.json()
+    assert len(sim_movies) == 5
+    assert all(m["slug"] != "interstellar" for m in sim_movies)

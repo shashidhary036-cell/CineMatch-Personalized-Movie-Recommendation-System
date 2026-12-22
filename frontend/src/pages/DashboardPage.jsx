@@ -49,6 +49,7 @@ export default function DashboardPage() {
     recommendationsState,
     recommendationsLoading,
     refreshRecommendations,
+    mathRevision,
     isInWatchlist,
     toggleWatchlist,
     showToast,
@@ -109,22 +110,26 @@ export default function DashboardPage() {
     anchorMovieId ?? ratingItems[0]?.movie?.id ?? movies[0]?.id ?? null;
   const anchorMovie = movies.find((m) => m.id === resolvedAnchorId) || movies[0] || null;
 
-  const similarMovies = useMemo(() => {
-    if (!anchorMovie) return [];
-    return movies
-      .filter((m) => m.id !== anchorMovie.id)
-      .sort((a, b) => {
-        const aOverlap = (a.genres || []).filter((g) =>
-          (anchorMovie.genres || []).includes(g)
-        ).length;
-        const bOverlap = (b.genres || []).filter((g) =>
-          (anchorMovie.genres || []).includes(g)
-        ).length;
-        if (bOverlap !== aOverlap) return bOverlap - aOverlap;
-        return b.rating - a.rating;
+  const [similarMovies, setSimilarMovies] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    if (!anchorMovie?.id) {
+      setSimilarMovies([]);
+      return undefined;
+    }
+    moviesApi
+      .getSimilar(anchorMovie.id, 5)
+      .then((items) => {
+        if (active) setSimilarMovies(items);
       })
-      .slice(0, 5);
-  }, [movies, anchorMovie]);
+      .catch(() => {
+        if (active) setSimilarMovies([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [anchorMovie?.id, mathRevision]);
 
   const genreCards = useMemo(() => {
     const accents = [

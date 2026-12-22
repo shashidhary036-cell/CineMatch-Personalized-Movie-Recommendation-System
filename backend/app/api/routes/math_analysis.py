@@ -33,7 +33,12 @@ from app.schemas.math_api import (
     SVDUserProjectionOut,
     UserSimilarityMatrixOut,
 )
-from app.services.recommendation_service import load_dataset_from_db
+from app.services.recommendation_service import (
+    get_cached_math_analysis,
+    get_dataset_fingerprint,
+    load_dataset_from_db,
+    set_cached_math_analysis,
+)
 
 router = APIRouter(prefix="/math", tags=["Mathematical Analysis"])
 
@@ -57,6 +62,19 @@ def get_math_analysis(
     current_user: User | None = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ) -> MathAnalysisResponse:
+    fingerprint = get_dataset_fingerprint(db)
+    cache_key = (
+        fingerprint,
+        current_user.id if current_user is not None else None,
+        int(latent_factors),
+        round(float(regularization), 6),
+        normalization,
+        eigen_mode,
+    )
+    cached_response = get_cached_math_analysis(cache_key)
+    if cached_response is not None:
+        return cached_response
+
     users, movies, ratings, _preferences = load_dataset_from_db(db)
     user_ids = [u.id for u in users]
     movie_ids = [m.id for m in movies]
@@ -231,7 +249,7 @@ def get_math_analysis(
         if int(p["user_id"]) in users_by_id
     ]
 
-    return MathAnalysisResponse(
+    response_payload = MathAnalysisResponse(
         parameters=MathAnalysisParametersOut(
             latent_factors=latent_factors,
             regularization=regularization,
@@ -291,3 +309,5 @@ def get_math_analysis(
             user_projections_2d=svd_users_out,
         ),
     )
+    set_cached_math_analysis(cache_key, response_payload)
+    return response_payload

@@ -14,6 +14,7 @@ from app.schemas.movie import (
     MovieListResponse,
     MovieOut,
 )
+from app.services.recommendation_service import get_similar_movies_for_movie
 from app.services.tmdb_service import tmdb_service
 
 router = APIRouter(prefix="/movies", tags=["Movies"])
@@ -136,6 +137,26 @@ def list_genres(db: Session = Depends(get_db)) -> list[GenreCountOut]:
 
 
 @router.get(
+    "/{movie_identifier}/similar",
+    response_model=list[MovieOut],
+    summary="Compute top similar movies using Linear Algebra item cosine similarity",
+)
+def get_similar_movies(
+    movie_identifier: str,
+    limit: int = Query(default=5, ge=1, le=20),
+    db: Session = Depends(get_db),
+) -> list[MovieOut]:
+    movie = _resolve_movie_by_identifier(db, movie_identifier)
+    if movie is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Movie not found.",
+        )
+    similar = get_similar_movies_for_movie(db=db, movie_id=movie.id, top_k=limit)
+    return [MovieOut.model_validate(m) for m in similar]
+
+
+@router.get(
     "/{movie_identifier}",
     response_model=MovieDetailResponse,
     summary="View full movie details by numeric ID or slug",
@@ -154,16 +175,7 @@ def get_movie_details(
     if tmdb_service.is_configured:
         tmdb_service.enrich_movie(db, movie, force=False)
 
-    all_other = db.scalars(select(Movie).where(Movie.id != movie.id)).all()
-    target_genres = set(movie.genres or [movie.genre])
-    similar = sorted(
-        all_other,
-        key=lambda m: (
-            len(target_genres.intersection(set(m.genres or [m.genre]))),
-            m.rating,
-        ),
-        reverse=True,
-    )[:5]
+    similar = get_similar_movies_for_movie(db=db, movie_id=movie.id, top_k=5)
 
     return MovieDetailResponse(
         movie=MovieOut.model_validate(movie),

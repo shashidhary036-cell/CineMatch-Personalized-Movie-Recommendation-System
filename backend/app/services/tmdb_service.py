@@ -18,6 +18,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -69,6 +70,106 @@ CANONICAL_GENRES_SET: set[str] = {
 }
 
 DISCOVER_GENRE_IDS: list[int] = [878, 53, 18, 28, 80, 9648, 16, 14, 10749, 12]
+
+# 12 Discovery Catalogue Sections (strictly non-personalized TMDB discovery feeds)
+CATALOGUE_SECTIONS: dict[str, dict[str, Any]] = {
+    "trending": {
+        "title": "Trending Movies",
+        "subtitle": "Most talked-about films across TMDB this week (global catalogue, not personalized).",
+        "kind": "featured",
+        "endpoint": "/trending/movie/week",
+        "params": {},
+        "ttl": 900.0,
+    },
+    "popular": {
+        "title": "Popular Movies",
+        "subtitle": "High-momentum releases drawing global audiences right now.",
+        "kind": "featured",
+        "endpoint": "/movie/popular",
+        "params": {},
+        "ttl": 900.0,
+    },
+    "top_rated": {
+        "title": "Top Rated Movies",
+        "subtitle": "Highest community-rated cinema across all eras on TMDB.",
+        "kind": "featured",
+        "endpoint": "/movie/top_rated",
+        "params": {},
+        "ttl": 1800.0,
+    },
+    "now_playing": {
+        "title": "Now Playing",
+        "subtitle": "Current theatrical releases playing in cinemas worldwide.",
+        "kind": "featured",
+        "endpoint": "/movie/now_playing",
+        "params": {},
+        "ttl": 900.0,
+    },
+    "upcoming": {
+        "title": "Upcoming Movies",
+        "subtitle": "Anticipated theatrical releases arriving soon.",
+        "kind": "featured",
+        "endpoint": "/movie/upcoming",
+        "params": {},
+        "ttl": 1800.0,
+    },
+    "action": {
+        "title": "Action Movies",
+        "subtitle": "High-octane set pieces, espionage, and kinetic cinema.",
+        "kind": "genre",
+        "endpoint": "/discover/movie",
+        "params": {"with_genres": "28", "sort_by": "popularity.desc", "vote_count.gte": 100},
+        "ttl": 1200.0,
+    },
+    "comedy": {
+        "title": "Comedy Movies",
+        "subtitle": "Sharp satire, feel-good classics, and acclaimed comedies.",
+        "kind": "genre",
+        "endpoint": "/discover/movie",
+        "params": {"with_genres": "35", "sort_by": "popularity.desc", "vote_count.gte": 100},
+        "ttl": 1200.0,
+    },
+    "thriller": {
+        "title": "Thriller Movies",
+        "subtitle": "Edge-of-your-seat suspense, crime, and psychological tension.",
+        "kind": "genre",
+        "endpoint": "/discover/movie",
+        "params": {"with_genres": "53", "sort_by": "popularity.desc", "vote_count.gte": 100},
+        "ttl": 1200.0,
+    },
+    "sci_fi": {
+        "title": "Science Fiction Movies",
+        "subtitle": "Speculative futures, space odysseys, and mind-bending worlds.",
+        "kind": "genre",
+        "endpoint": "/discover/movie",
+        "params": {"with_genres": "878", "sort_by": "popularity.desc", "vote_count.gte": 100},
+        "ttl": 1200.0,
+    },
+    "romance": {
+        "title": "Romance Movies",
+        "subtitle": "Heartfelt stories, sweeping love epics, and intimate dramas.",
+        "kind": "genre",
+        "endpoint": "/discover/movie",
+        "params": {"with_genres": "10749", "sort_by": "popularity.desc", "vote_count.gte": 100},
+        "ttl": 1200.0,
+    },
+    "animation": {
+        "title": "Animation Movies",
+        "subtitle": "Acclaimed animated worlds, anime landmarks, and family favorites.",
+        "kind": "genre",
+        "endpoint": "/discover/movie",
+        "params": {"with_genres": "16", "sort_by": "popularity.desc", "vote_count.gte": 100},
+        "ttl": 1200.0,
+    },
+    "horror": {
+        "title": "Horror Movies",
+        "subtitle": "Supernatural chills, slashers, and atmospheric terror.",
+        "kind": "genre",
+        "endpoint": "/discover/movie",
+        "params": {"with_genres": "27", "sort_by": "popularity.desc", "vote_count.gte": 100},
+        "ttl": 1200.0,
+    },
+}
 
 LANGUAGE_CODE_MAP: dict[str, str] = {
     "en": "English",
@@ -309,18 +410,19 @@ class TMDBService:
 
         raise TMDBRequestError("TMDB request failed after retries.")
 
-    def search_movies(
+    def search_movies_paginated(
         self,
         query: str,
         year: int | None = None,
         page: int = 1,
-    ) -> list[dict[str, Any]]:
-        """Search TMDB movies by title and optional release year (cached in memory)."""
+    ) -> dict[str, Any]:
+        """Search TMDB movies with pagination metadata and in-memory TTL caching."""
         cleaned = query.strip()
+        safe_page = max(1, min(int(page), 500))
         if not cleaned or not self.is_configured:
-            return []
+            return {"page": safe_page, "total_pages": 1, "total_results": 0, "results": []}
 
-        cache_key = f"search:{cleaned.lower()}:{year or ''}:{page}"
+        cache_key = f"search_paged:{cleaned.lower()}:{year or ''}:{safe_page}"
         cached = self._get_cached(cache_key)
         if cached is not None:
             return cached
@@ -329,15 +431,103 @@ class TMDBService:
             "query": cleaned,
             "include_adult": "false",
             "language": "en-US",
-            "page": page,
+            "page": safe_page,
         }
         if year is not None:
             params["year"] = year
 
         data = self._request_json("/search/movie", params=params)
-        results = list(data.get("results") or [])
-        self._set_cached(cache_key, results, ttl_seconds=600.0)
-        return results
+        payload = {
+            "page": int(data.get("page") or safe_page),
+            "total_pages": min(int(data.get("total_pages") or 1), 500),
+            "total_results": int(data.get("total_results") or 0),
+            "results": list(data.get("results") or []),
+        }
+        self._set_cached(cache_key, payload, ttl_seconds=600.0)
+        return payload
+
+    def search_movies(
+        self,
+        query: str,
+        year: int | None = None,
+        page: int = 1,
+    ) -> list[dict[str, Any]]:
+        """Search TMDB movies by title and optional release year (cached in memory)."""
+        return list(self.search_movies_paginated(query=query, year=year, page=page)["results"])
+
+    def fetch_catalogue_section_page(
+        self,
+        section: str,
+        page: int = 1,
+    ) -> dict[str, Any]:
+        """Fetch a single paginated, cached TMDB catalogue section (1..500)."""
+        config = CATALOGUE_SECTIONS.get(section)
+        if config is None:
+            raise ValueError(f"Unknown catalogue section '{section}'.")
+
+        safe_page = max(1, min(int(page), 500))
+        if not self.is_configured:
+            return {
+                "section": section,
+                "title": config["title"],
+                "subtitle": config["subtitle"],
+                "kind": config["kind"],
+                "page": safe_page,
+                "total_pages": 1,
+                "total_results": 0,
+                "results": [],
+            }
+
+        cache_key = f"catalogue:{section}:p{safe_page}"
+        cached = self._get_cached(cache_key)
+        if cached is not None:
+            return cached
+
+        params = {
+            "language": "en-US",
+            "include_adult": "false",
+            "page": safe_page,
+            **config["params"],
+        }
+        data = self._request_json(config["endpoint"], params=params)
+        payload = {
+            "section": section,
+            "title": config["title"],
+            "subtitle": config["subtitle"],
+            "kind": config["kind"],
+            "page": int(data.get("page") or safe_page),
+            "total_pages": min(int(data.get("total_pages") or 1), 500),
+            "total_results": int(data.get("total_results") or 0),
+            "results": list(data.get("results") or []),
+        }
+        self._set_cached(cache_key, payload, ttl_seconds=float(config["ttl"]))
+        return payload
+
+    def fetch_all_catalogue_sections_preview(self) -> list[dict[str, Any]]:
+        """Fetch page 1 of all 12 catalogue sections concurrently with caching."""
+        section_keys = list(CATALOGUE_SECTIONS.keys())
+        if not self.is_configured:
+            return [self.fetch_catalogue_section_page(key, page=1) for key in section_keys]
+
+        def _load_one(key: str) -> dict[str, Any]:
+            try:
+                return self.fetch_catalogue_section_page(key, page=1)
+            except (TMDBRateLimitError, TMDBRequestError) as exc:
+                logger.warning("TMDB catalogue section '%s' failed: %s", key, exc)
+                cfg = CATALOGUE_SECTIONS[key]
+                return {
+                    "section": key,
+                    "title": cfg["title"],
+                    "subtitle": cfg["subtitle"],
+                    "kind": cfg["kind"],
+                    "page": 1,
+                    "total_pages": 1,
+                    "total_results": 0,
+                    "results": [],
+                }
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            return list(pool.map(_load_one, section_keys))
 
     def fetch_movie_bundle(self, tmdb_id: int) -> dict[str, Any]:
         """Fetch TMDB movie details, credits, and videos in a single API call."""

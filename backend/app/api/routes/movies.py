@@ -36,6 +36,16 @@ def _resolve_movie_by_identifier(db: Session, movie_identifier: str) -> Movie | 
         movie = db.get(Movie, int(movie_identifier))
     if movie is None:
         movie = db.scalar(select(Movie).where(Movie.slug == movie_identifier))
+    if movie is None and movie_identifier.startswith("tmdb-"):
+        raw_tid = movie_identifier[len("tmdb-") :]
+        if raw_tid.isdigit():
+            tid = int(raw_tid)
+            movie = db.scalar(select(Movie).where(Movie.tmdb_id == tid))
+            if movie is None and tmdb_service.is_configured:
+                try:
+                    movie, _ = tmdb_service.import_single_movie_by_tmdb_id(db=db, tmdb_id=tid)
+                except Exception:
+                    return None
     return movie
 
 

@@ -13,6 +13,9 @@ from app.db.database import get_db
 from app.models import Movie, User
 from app.schemas.movie import MovieOut
 from app.schemas.tmdb import (
+    TMDBCataloguePageResponse,
+    TMDBCatalogueSectionPreviewOut,
+    TMDBCatalogueSectionsResponse,
     TMDBImportCatalogResponse,
     TMDBImportSingleResponse,
     TMDBSearchItemOut,
@@ -22,8 +25,10 @@ from app.schemas.tmdb import (
     TrailerResponse,
 )
 from app.services.tmdb_service import (
+    CATALOGUE_SECTIONS,
     TMDBRateLimitError,
     TMDBRequestError,
+    _resolve_genres_from_ids,
     build_tmdb_image_url,
     tmdb_service,
 )
@@ -270,21 +275,124 @@ def import_single_tmdb_movie(
     )
 
 
+def _format_tmdb_items(
+    raw_items: list[dict],
+    existing_by_tmdb_id: dict[int, str],
+    limit: int | None = None,
+) -> list[TMDBSearchItemOut]:
+    """Deduplicate TMDB movie items by tmdb_id and normalize metadata with graceful fallbacks."""
+    formatted: list[TMDBSearchItemOut] = []
+    seen_ids: set[int] = set()
+    for item in raw_items:
+        raw_id = item.get("id")
+        if raw_id is None:
+            continue
+        tid = int(raw_id)
+        if tid in seen_ids:
+            continue
+        title = str(item.get("title") or item.get("original_title") or "").strip()
+        if not title:
+            continue
+        seen_ids.add(tid)
+
+        overview = str(item.get("overview") or "").strip() or "Description currently unavailable."
+        release = str(item.get("release_date") or "").strip() or None
+        parsed_year = (
+            int(release[:4]) if release and len(release) >= 4 and release[:4].isdigit() else None
+        )
+        vote = item.get("vote_average")
+        primary_genre, genres_list = _resolve_genres_from_ids(item.get("genre_ids"))
+        local_slug = existing_by_tmdb_id.get(tid)
+
+        formatted.append(
+            TMDBSearchItemOut(
+                tmdb_id=tid,
+                title=title,
+                overview=overview,
+                release_date=release,
+                year=parsed_year,
+                rating=round(float(vote), 1) if isinstance(vote, (int, float)) and vote > 0 else None,
+                genre=primary_genre,
+                genres=genres_list,
+                poster_url=build_tmdb_image_url(item.get("poster_path"), size="w342"),
+                backdrop_url=build_tmdb_image_url(item.get("backdrop_path"), size="w1280"),
+                already_in_catalog=local_slug is not None,
+                local_slug=local_slug,
+            )
+        )
+        if limit is not None and len(formatted) >= limit:
+            break
+    return formatted
+
+
+def _get_existing_tmdb_slug_map(db: Session) -> dict[int, str]:
+    rows = db.execute(select(Movie.tmdb_id, Movie.slug).where(Movie.tmdb_id.is_not(None))).all()
+    return {int(tid): slug for tid, slug in rows}
+
+
 @router.get(
-    "/search",
-    response_model=TMDBSearchResponse,
-    summary="Search TMDB movies via the backend proxy",
+    "/catalogue/sections",
+    response_model=TMDBCatalogueSectionsResponse,
+    summary="Fetch preview rows for all 12 TMDB discovery catalogue sections (cached server-side)",
 )
-def search_tmdb_movies(
-    query: str = Query(..., min_length=1, max_length=120),
-    year: int | None = Query(default=None, ge=1888, le=2100),
+def get_tmdb_catalogue_sections(
+    items_per_section: int = Query(default=12, ge=4, le=20),
     db: Session = Depends(get_db),
-) -> TMDBSearchResponse:
+) -> TMDBCatalogueSectionsResponse:
     if not tmdb_service.is_configured:
-        return TMDBSearchResponse(query=query, configured=False, results=[])
+        return TMDBCatalogueSectionsResponse(configured=False, sections=[])
+
+    existing_map = _get_existing_tmdb_slug_map(db)
+    raw_sections = tmdb_service.fetch_all_catalogue_sections_preview()
+    out_sections: list[TMDBCatalogueSectionPreviewOut] = []
+    for sec in raw_sections:
+        items = _format_tmdb_items(sec["results"], existing_map, limit=items_per_section)
+        out_sections.append(
+            TMDBCatalogueSectionPreviewOut(
+                section=sec["section"],
+                title=sec["title"],
+                subtitle=sec["subtitle"],
+                kind=sec["kind"],
+                total_results=sec["total_results"],
+                has_more=sec["page"] < sec["total_pages"] or len(sec["results"]) > len(items),
+                results=items,
+            )
+        )
+    return TMDBCatalogueSectionsResponse(configured=True, sections=out_sections)
+
+
+@router.get(
+    "/catalogue/{section}",
+    response_model=TMDBCataloguePageResponse,
+    summary="Fetch a paginated page of any of the 12 TMDB discovery catalogue sections",
+)
+def get_tmdb_catalogue_page(
+    section: str,
+    page: int = Query(default=1, ge=1, le=500),
+    db: Session = Depends(get_db),
+) -> TMDBCataloguePageResponse:
+    if section not in CATALOGUE_SECTIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported catalogue section '{section}'. Valid sections: {', '.join(CATALOGUE_SECTIONS.keys())}",
+        )
+
+    cfg = CATALOGUE_SECTIONS[section]
+    if not tmdb_service.is_configured:
+        return TMDBCataloguePageResponse(
+            section=section,
+            title=cfg["title"],
+            subtitle=cfg["subtitle"],
+            configured=False,
+            page=page,
+            total_pages=1,
+            total_results=0,
+            has_more=False,
+            results=[],
+        )
 
     try:
-        raw_results = tmdb_service.search_movies(query=query, year=year)
+        data = tmdb_service.fetch_catalogue_section_page(section=section, page=page)
     except TMDBRateLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -296,33 +404,56 @@ def search_tmdb_movies(
             detail=str(exc),
         ) from exc
 
-    existing_rows = db.execute(
-        select(Movie.tmdb_id, Movie.slug).where(Movie.tmdb_id.is_not(None))
-    ).all()
-    existing_by_tmdb_id = {int(tid): slug for tid, slug in existing_rows}
+    existing_map = _get_existing_tmdb_slug_map(db)
+    items = _format_tmdb_items(data["results"], existing_map)
+    return TMDBCataloguePageResponse(
+        section=section,
+        title=data["title"],
+        subtitle=data["subtitle"],
+        configured=True,
+        page=data["page"],
+        total_pages=data["total_pages"],
+        total_results=data["total_results"],
+        has_more=data["page"] < data["total_pages"],
+        results=items,
+    )
 
-    formatted: list[TMDBSearchItemOut] = []
-    for item in raw_results[:12]:
-        tid = int(item["id"])
-        release = str(item.get("release_date") or "").strip() or None
-        parsed_year = (
-            int(release[:4]) if release and len(release) >= 4 and release[:4].isdigit() else None
-        )
-        vote = item.get("vote_average")
-        local_slug = existing_by_tmdb_id.get(tid)
-        formatted.append(
-            TMDBSearchItemOut(
-                tmdb_id=tid,
-                title=str(item.get("title") or "").strip(),
-                overview=str(item.get("overview") or "").strip(),
-                release_date=release,
-                year=parsed_year,
-                rating=round(float(vote), 1) if isinstance(vote, (int, float)) else None,
-                poster_url=build_tmdb_image_url(item.get("poster_path"), size="w342"),
-                backdrop_url=build_tmdb_image_url(item.get("backdrop_path"), size="w1280"),
-                already_in_catalog=local_slug is not None,
-                local_slug=local_slug,
-            )
-        )
 
-    return TMDBSearchResponse(query=query, configured=True, results=formatted)
+@router.get(
+    "/search",
+    response_model=TMDBSearchResponse,
+    summary="Search TMDB movies via the backend proxy with pagination",
+)
+def search_tmdb_movies(
+    query: str = Query(..., min_length=1, max_length=120),
+    year: int | None = Query(default=None, ge=1888, le=2100),
+    page: int = Query(default=1, ge=1, le=500),
+    db: Session = Depends(get_db),
+) -> TMDBSearchResponse:
+    if not tmdb_service.is_configured:
+        return TMDBSearchResponse(query=query, configured=False, page=page, total_pages=1, total_results=0, has_more=False, results=[])
+
+    try:
+        data = tmdb_service.search_movies_paginated(query=query, year=year, page=page)
+    except TMDBRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except TMDBRequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    existing_map = _get_existing_tmdb_slug_map(db)
+    formatted = _format_tmdb_items(data["results"], existing_map)
+    return TMDBSearchResponse(
+        query=query,
+        configured=True,
+        page=data["page"],
+        total_pages=data["total_pages"],
+        total_results=data["total_results"],
+        has_more=data["page"] < data["total_pages"],
+        results=formatted,
+    )

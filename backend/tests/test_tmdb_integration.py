@@ -374,23 +374,31 @@ def test_tmdb_single_movie_import_and_search_flags(tmdb_test_client, monkeypatch
     monkeypatch.setattr(tmdb_service, "fetch_movie_bundle", lambda tid: fake_bundle)
     monkeypatch.setattr(
         tmdb_service,
-        "search_movies",
-        lambda query, year=None, page=1: [
-            {
-                "id": 777123,
-                "title": "Tenet",
-                "overview": fake_bundle["overview"],
-                "release_date": "2020-08-22",
-                "vote_average": 7.2,
-                "poster_path": "/tenet.jpg",
-                "backdrop_path": "/tenet_bg.jpg",
-            }
-        ],
+        "search_movies_paginated",
+        lambda query, year=None, page=1: {
+            "page": page,
+            "total_pages": 3,
+            "total_results": 45,
+            "results": [
+                {
+                    "id": 777123,
+                    "title": "Tenet",
+                    "overview": fake_bundle["overview"],
+                    "release_date": "2020-08-22",
+                    "vote_average": 7.2,
+                    "genre_ids": [28, 878],
+                    "poster_path": "/tenet.jpg",
+                    "backdrop_path": "/tenet_bg.jpg",
+                }
+            ],
+        },
     )
 
-    # Before import: search marks already_in_catalog=False
-    s1 = client.get("/api/v1/tmdb/search?query=Tenet")
+    # Before import: search marks already_in_catalog=False and includes pagination metadata
+    s1 = client.get("/api/v1/tmdb/search?query=Tenet&page=1")
     assert s1.status_code == 200
+    assert s1.json()["has_more"] is True
+    assert s1.json()["total_pages"] == 3
     assert s1.json()["results"][0]["already_in_catalog"] is False
 
     # Import requires authentication
@@ -418,3 +426,105 @@ def test_tmdb_single_movie_import_and_search_flags(tmdb_test_client, monkeypatch
     assert s2.status_code == 200
     assert s2.json()["results"][0]["already_in_catalog"] is True
     assert s2.json()["results"][0]["local_slug"] == "tenet"
+
+
+def test_tmdb_12_catalogue_sections_dedup_cache_and_tmdb_detail_route(tmdb_test_client, monkeypatch):
+    from app.services.tmdb_service import CATALOGUE_SECTIONS, tmdb_service
+
+    client, _ = tmdb_test_client
+    tmdb_service.clear_memory_cache()
+    monkeypatch.setattr(settings, "tmdb_api_key", "test-key")
+    monkeypatch.setattr(settings, "tmdb_read_access_token", "")
+
+    # Verify all 12 required catalogue sections exist
+    expected_keys = {
+        "trending", "popular", "top_rated", "now_playing", "upcoming",
+        "action", "comedy", "thriller", "sci_fi", "romance", "animation", "horror",
+    }
+    assert expected_keys == set(CATALOGUE_SECTIONS.keys())
+
+    # Reject unknown section with 400
+    assert client.get("/api/v1/tmdb/catalogue/unknown_section").status_code == 400
+
+    api_calls = {"count": 0}
+
+    def fake_request_json(endpoint, params=None, max_retries=2):
+        api_calls["count"] += 1
+        return {
+            "page": int((params or {}).get("page", 1)),
+            "total_pages": 10,
+            "total_results": 200,
+            "results": [
+                {
+                    "id": 888001,
+                    "title": "Cosmic Horizon",
+                    "overview": "",  # Missing overview -> graceful fallback
+                    "release_date": "2025-07-18",
+                    "vote_average": 8.1,
+                    "genre_ids": [878, 12],
+                    "poster_path": None,  # Missing poster -> graceful null
+                },
+                {
+                    "id": 888001,  # Duplicate tmdb_id -> must be deduplicated
+                    "title": "Cosmic Horizon Duplicate",
+                    "overview": "Duplicate",
+                    "release_date": "2025-07-18",
+                    "vote_average": 8.1,
+                    "genre_ids": [878],
+                    "poster_path": "/dup.jpg",
+                },
+            ],
+        }
+
+    monkeypatch.setattr(tmdb_service, "_request_json", fake_request_json)
+
+    # First page fetch hits upstream once, deduplicates, and fills fallback description
+    r1 = client.get("/api/v1/tmdb/catalogue/sci_fi?page=1")
+    assert r1.status_code == 200
+    body = r1.json()
+    assert body["section"] == "sci_fi"
+    assert body["title"] == "Science Fiction Movies"
+    assert body["has_more"] is True
+    assert len(body["results"]) == 1
+    assert body["results"][0]["overview"] == "Description currently unavailable."
+    assert body["results"][0]["poster_url"] is None
+    assert body["results"][0]["genre"] == "Sci-Fi"
+    assert api_calls["count"] == 1
+
+    # Second identical fetch serves from server-side cache (still 1 upstream call)
+    r2 = client.get("/api/v1/tmdb/catalogue/sci_fi?page=1")
+    assert r2.status_code == 200
+    assert api_calls["count"] == 1
+
+    # All-sections overview returns all 12 sections
+    all_sec = client.get("/api/v1/tmdb/catalogue/sections?items_per_section=6")
+    assert all_sec.status_code == 200
+    assert len(all_sec.json()["sections"]) == 12
+
+    # Seamless click-through via /api/v1/movies/tmdb-{tmdb_id}
+    monkeypatch.setattr(
+        tmdb_service,
+        "fetch_movie_bundle",
+        lambda tid: {
+            "id": tid,
+            "title": "Cosmic Horizon",
+            "overview": "Deep space exploration.",
+            "tagline": "Beyond light.",
+            "release_date": "2025-07-18",
+            "runtime": 134,
+            "vote_average": 8.1,
+            "poster_path": "/cosmic.jpg",
+            "backdrop_path": "/cosmic_bg.jpg",
+            "original_language": "en",
+            "genres": [{"id": 878, "name": "Science Fiction"}],
+            "credits": {
+                "cast": [{"name": "Emma Stone"}],
+                "crew": [{"job": "Director", "name": "Alex Garland"}],
+            },
+            "videos": {"results": []},
+        },
+    )
+    detail = client.get("/api/v1/movies/tmdb-888001")
+    assert detail.status_code == 200
+    assert detail.json()["movie"]["title"] == "Cosmic Horizon"
+    assert detail.json()["movie"]["director"] == "Alex Garland"

@@ -221,6 +221,19 @@ export const mathApi = {
   },
 };
 
+function normalizeCatalogueItem(item) {
+  return {
+    ...item,
+    tmdbId: item.tmdb_id,
+    posterUrl: toProxiedTmdbImageUrl(item.poster_url),
+    backdropUrl: toProxiedTmdbImageUrl(item.backdrop_url),
+    releaseDate: item.release_date || null,
+    overview: item.overview || "Description currently unavailable.",
+    genre: item.genre || "Drama",
+    genres: item.genres || [],
+  };
+}
+
 export const tmdbApi = {
   async getStatus() {
     const { data } = await apiClient.get("/tmdb/status");
@@ -238,17 +251,34 @@ export const tmdbApi = {
     });
     return data;
   },
-  async search(query, year) {
-    const { data } = await apiClient.get("/tmdb/search", {
-      params: { query, ...(year ? { year } : {}) },
+  async getCatalogueSections(itemsPerSection = 12) {
+    const { data } = await apiClient.get("/tmdb/catalogue/sections", {
+      params: { items_per_section: itemsPerSection },
+    });
+    return {
+      configured: Boolean(data.configured),
+      sections: (data.sections || []).map((sec) => ({
+        ...sec,
+        results: (sec.results || []).map(normalizeCatalogueItem),
+      })),
+    };
+  },
+  async getCatalogueSectionPage(section, page = 1) {
+    const { data } = await apiClient.get(`/tmdb/catalogue/${section}`, {
+      params: { page },
     });
     return {
       ...data,
-      results: (data.results || []).map((item) => ({
-        ...item,
-        posterUrl: toProxiedTmdbImageUrl(item.poster_url),
-        backdropUrl: toProxiedTmdbImageUrl(item.backdrop_url),
-      })),
+      results: (data.results || []).map(normalizeCatalogueItem),
+    };
+  },
+  async search(query, year, page = 1) {
+    const { data } = await apiClient.get("/tmdb/search", {
+      params: { query, page, ...(year ? { year } : {}) },
+    });
+    return {
+      ...data,
+      results: (data.results || []).map(normalizeCatalogueItem),
     };
   },
   async importMovie(tmdbId) {

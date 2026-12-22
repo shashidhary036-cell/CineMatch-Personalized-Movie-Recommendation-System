@@ -42,6 +42,8 @@ class TMDBSearchItemOut(BaseModel):
     release_date: str | None = None
     year: int | None = None
     rating: float | None = None
+    genre: str = "Drama"
+    genres: list[str] = []
     poster_url: str | None = None
     backdrop_url: str | None = None
     already_in_catalog: bool = False
@@ -51,7 +53,38 @@ class TMDBSearchItemOut(BaseModel):
 class TMDBSearchResponse(BaseModel):
     query: str
     configured: bool
+    page: int = 1
+    total_pages: int = 1
+    total_results: int = 0
+    has_more: bool = False
     results: list[TMDBSearchItemOut]
+
+
+class TMDBCataloguePageResponse(BaseModel):
+    section: str
+    title: str
+    subtitle: str
+    configured: bool
+    page: int
+    total_pages: int
+    total_results: int
+    has_more: bool
+    results: list[TMDBSearchItemOut]
+
+
+class TMDBCatalogueSectionPreviewOut(BaseModel):
+    section: str
+    title: str
+    subtitle: str
+    kind: str
+    total_results: int
+    has_more: bool
+    results: list[TMDBSearchItemOut]
+
+
+class TMDBCatalogueSectionsResponse(BaseModel):
+    configured: bool
+    sections: list[TMDBCatalogueSectionPreviewOut]
 
 
 class TMDBImportSingleResponse(BaseModel):

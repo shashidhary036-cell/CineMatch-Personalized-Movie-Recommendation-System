@@ -248,6 +248,30 @@ export const mathApi = {
     const { data } = await apiClient.get("/math/analysis", { params });
     return data;
   },
+  async runPreferenceVectorExperiment(payload) {
+    const { data } = await apiClient.post("/math/experiments/preference-vectors", payload);
+    return data.result;
+  },
+  async runRatingMatrixExperiment(payload) {
+    const { data } = await apiClient.post("/math/experiments/rating-matrix", payload);
+    return data.result;
+  },
+  async runCosineSimilarityExperiment(payload) {
+    const { data } = await apiClient.post("/math/experiments/cosine-similarity", payload);
+    return data.result;
+  },
+  async runMatrixFactorizationExperiment(payload) {
+    const { data } = await apiClient.post("/math/experiments/matrix-factorization", payload);
+    return data.result;
+  },
+  async runEigenvalueExperiment(payload) {
+    const { data } = await apiClient.post("/math/experiments/eigenvalues", payload);
+    return data.result;
+  },
+  async runSVDExperiment(payload) {
+    const { data } = await apiClient.post("/math/experiments/svd", payload);
+    return data.result;
+  },
 };
 
 function normalizeCatalogueItem(item) {

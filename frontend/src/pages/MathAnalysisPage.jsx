@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, RefreshCw, Sigma, Sliders, Terminal } from "lucide-react";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
+import PreferenceVectorsPanel from "../components/math/PreferenceVectorsPanel";
 import RatingMatrixPanel from "../components/math/RatingMatrixPanel";
 import CosineSimilarityPanel from "../components/math/CosineSimilarityPanel";
 import MatrixFactorizationPanel from "../components/math/MatrixFactorizationPanel";
@@ -11,12 +12,13 @@ import { useCineMatch } from "../context/CineMatchContext";
 import { extractApiError, mathApi } from "../services/apiClient";
 
 const MODULES = [
-  { id: "all", label: "All Modules (5)" },
-  { id: "rating-matrix", label: "1. Rating Matrix Heatmap" },
-  { id: "cosine-similarity", label: "2. Similarity & Cosine" },
-  { id: "matrix-factorization", label: "3. Matrix Factorization" },
-  { id: "eigenvalue-analysis", label: "4. Eigenvalue Analysis" },
-  { id: "svd-visualization", label: "5. SVD & 2D Reduction" },
+  { id: "all", label: "All Experiments (6)" },
+  { id: "preference-vectors", label: "1. Preference Vectors" },
+  { id: "rating-matrix", label: "2. Rating Matrix" },
+  { id: "cosine-similarity", label: "3. Cosine Similarity" },
+  { id: "matrix-factorization", label: "4. Matrix Factorization" },
+  { id: "eigenvalue-analysis", label: "5. Eigenvalues" },
+  { id: "svd-visualization", label: "6. SVD" },
 ];
 
 export default function MathAnalysisPage() {
@@ -53,7 +55,7 @@ export default function MathAnalysisPage() {
         setError(
           extractApiError(
             err,
-            "Unable to compute mathematical analysis. Ensure FastAPI is running on port 8000."
+            "Unable to compute mathematical analysis. Ensure the CineMatch FastAPI backend is reachable."
           )
         );
       }
@@ -76,6 +78,7 @@ export default function MathAnalysisPage() {
   const requestConfigPreview = JSON.stringify(
     {
       endpoint: "GET /api/v1/math/analysis",
+      sandbox_endpoints: "/api/v1/math/experiments/{preference-vectors|rating-matrix|cosine-similarity|matrix-factorization|eigenvalues|svd}",
       params: {
         latent_factors: latentFactors,
         regularization,
@@ -95,24 +98,24 @@ export default function MathAnalysisPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="accent">
               <Sigma size={12} />
-              Live Python Linear Algebra Engine
+              Interactive Python Linear Algebra Lab
             </Badge>
             <Badge tone={analysis ? "emerald" : loading ? "blue" : "rose"}>
               <Activity size={12} />
               {analysis
-                ? `Live Results (${analysis.rating_matrix.observed_count} Ratings · ${analysis.rating_matrix.movies.length} Movies)`
+                ? `Live DB (${analysis.rating_matrix.observed_count} Ratings · ${analysis.rating_matrix.movies.length} Movies) + 6 Interactive Sandboxes`
                 : loading
                   ? "Computing in NumPy..."
                   : "Backend Unreachable"}
             </Badge>
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
-            Mathematical Analysis Dashboard
+            Maths Lab &amp; Linear Algebra Analysis
           </h1>
           <p className="text-sm text-slate-400 max-w-3xl">
-            Every heatmap, similarity score, RMSE curve, eigenvalue, singular value, and
-            2D latent coordinate below is calculated live by Python (NumPy, Pandas,
-            Scikit-learn) directly from the live database.
+            Every calculation runs live in Python (NumPy, Pandas, Scikit-learn). Inspect real
+            database matrices or switch any module into its isolated Interactive Sandbox to enter
+            custom vectors &amp; matrices and verify step-by-step calculations.
           </p>
         </div>
 
@@ -124,7 +127,7 @@ export default function MathAnalysisPage() {
           className="shrink-0"
         >
           <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-          {loading ? "Recalculating..." : "Recalculate Now"}
+          {loading ? "Recalculating..." : "Recalculate Live DB"}
         </Button>
       </div>
 
@@ -144,10 +147,10 @@ export default function MathAnalysisPage() {
             </span>
             <div>
               <h2 className="font-display text-base font-bold text-white">
-                Live Hyperparameters &amp; View Controls
+                Live Hyperparameters &amp; Experiment Selector
               </h2>
               <p className="text-xs text-slate-400">
-                Changing rank k, regularization λ, or normalization immediately recomputes the backend models.
+                Adjust global DB model parameters or pick any of the 6 interactive Linear Algebra experiments below.
               </p>
             </div>
           </div>
@@ -158,7 +161,7 @@ export default function MathAnalysisPage() {
             className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.05] border border-white/10 px-3 py-1.5 text-xs font-mono text-slate-300 hover:text-white hover:border-violet-400/40 transition cursor-pointer self-start sm:self-auto"
           >
             <Terminal size={13} />
-            {showRequestPreview ? "Hide Request" : "Inspect Request"}
+            {showRequestPreview ? "Hide Request" : "Inspect API"}
           </button>
         </div>
 
@@ -185,10 +188,7 @@ export default function MathAnalysisPage() {
           </div>
 
           <div className="rounded-2xl bg-[#090a14] border border-white/10 p-4 space-y-2">
-            <label
-              htmlFor="lambda-select"
-              className="block text-xs font-medium text-slate-300"
-            >
+            <label htmlFor="lambda-select" className="block text-xs font-medium text-slate-300">
               Regularization (λ)
             </label>
             <select
@@ -231,7 +231,7 @@ export default function MathAnalysisPage() {
         {showRequestPreview && (
           <div className="rounded-2xl bg-[#06070f] border border-white/10 p-4 space-y-1.5">
             <p className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-              Active Backend Query Parameters
+              Active Backend Query Parameters &amp; Sandbox Routes
             </p>
             <pre className="text-xs font-mono text-violet-200 overflow-x-auto">
               {requestConfigPreview}
@@ -260,8 +260,12 @@ export default function MathAnalysisPage() {
         </div>
       </section>
 
-      {/* Five Live Visualization Sections */}
+      {/* Six Complete Interactive Linear Algebra Modules */}
       <div className="space-y-7">
+        {showSection("preference-vectors") && (
+          <PreferenceVectorsPanel liveData={analysis?.preference_vector || null} />
+        )}
+
         {showSection("rating-matrix") && (
           <RatingMatrixPanel
             matrixData={analysis?.rating_matrix || null}

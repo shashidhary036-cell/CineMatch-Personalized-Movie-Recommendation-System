@@ -1,16 +1,30 @@
 import numpy as np
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_optional_current_user
 from app.db.database import get_db
 from app.math_engine import (
+    CANONICAL_GENRES,
     analyze_eigen_spectrum,
+    build_movie_genre_matrix,
     build_rating_matrix,
+    build_user_preference_vector,
     compute_svd,
     compute_user_similarity_matrix,
     find_similar_users,
     fit_matrix_factorization,
+    l2_normalize,
+    score_movies_by_preference,
+    update_preference_vector_from_interactions,
+)
+from app.math_engine.lab_experiments import (
+    run_cosine_similarity_experiment,
+    run_eigenvalue_experiment,
+    run_matrix_factorization_experiment,
+    run_preference_vector_experiment,
+    run_rating_matrix_experiment,
+    run_svd_experiment,
 )
 from app.models import User
 from app.schemas.math_api import (
@@ -26,12 +40,23 @@ from app.schemas.math_api import (
     MatrixMovieLabel,
     MatrixUserLabel,
     MFTopPredictionOut,
+    PreferenceMovieMatchOut,
+    PreferenceVectorSummaryOut,
     RatingMatrixOut,
     SingularValuePointOut,
     SVDMovieProjectionOut,
     SVDOut,
     SVDUserProjectionOut,
     UserSimilarityMatrixOut,
+)
+from app.schemas.math_lab import (
+    CosineSimilarityExperimentRequest,
+    EigenvalueExperimentRequest,
+    ExperimentResponse,
+    MatrixFactorizationExperimentRequest,
+    PreferenceVectorExperimentRequest,
+    RatingMatrixExperimentRequest,
+    SVDExperimentRequest,
 )
 from app.services.recommendation_service import (
     get_cached_math_analysis,
@@ -41,6 +66,23 @@ from app.services.recommendation_service import (
 )
 
 router = APIRouter(prefix="/math", tags=["Mathematical Analysis"])
+
+PUBLIC_COHORT_HANDLES = {
+    "@maya_scifi",
+    "@dev_noir",
+    "@sora_frames",
+    "@liam_imax",
+    "@elena_auteur",
+}
+
+
+def _safe_user_display(user_obj: User, current_user_id: int | None) -> tuple[str, str]:
+    """Protect user PII in Maths Lab: expose seeded cohort names and the active user only."""
+    if current_user_id is not None and user_obj.id == current_user_id:
+        return user_obj.name, user_obj.handle
+    if user_obj.handle in PUBLIC_COHORT_HANDLES:
+        return user_obj.name, user_obj.handle
+    return f"Member #{user_obj.id}", f"@member_{user_obj.id}"
 
 
 @router.get(
@@ -75,14 +117,17 @@ def get_math_analysis(
     if cached_response is not None:
         return cached_response
 
-    users, movies, ratings, _preferences = load_dataset_from_db(db)
+    users, movies, ratings, preferences = load_dataset_from_db(db)
     user_ids = [u.id for u in users]
     movie_ids = [m.id for m in movies]
 
+    current_uid = current_user.id if current_user is not None else None
     users_by_id = {u.id: u for u in users}
     movies_by_id = {m.id: m for m in movies}
     movie_titles = {m.id: m.title for m in movies}
-    user_names = {u.id: u.name for u in users}
+    safe_display = {u.id: _safe_user_display(u, current_uid) for u in users}
+    user_names = {uid: pair[0] for uid, pair in safe_display.items()}
+    user_handles = {uid: pair[1] for uid, pair in safe_display.items()}
 
     # Resolve target user: authenticated user if present, otherwise first DB user
     target_uid: int | None = None
@@ -102,13 +147,78 @@ def get_math_analysis(
     ]
 
     user_labels = [
-        MatrixUserLabel(id=u.id, name=u.name, handle=u.handle)
+        MatrixUserLabel(id=u.id, name=user_names[u.id], handle=user_handles[u.id])
         for u in users
     ]
     movie_labels = [
         MatrixMovieLabel(id=m.id, slug=m.slug, title=m.title, genre=m.genre)
         for m in movies
     ]
+
+    # 0. Live User Preference Vector (Module 1)
+    pref_summary_out: PreferenceVectorSummaryOut | None = None
+    if target_uid is not None:
+        basis = list(CANONICAL_GENRES)
+        pref_by_uid = {p.user_id: p for p in preferences}
+        target_pref = pref_by_uid.get(target_uid)
+        raw_weights = dict(target_pref.genre_weights or {}) if target_pref is not None else {}
+        selected_g = list(target_pref.selected_genres or []) if target_pref is not None else []
+        raw_vec = build_user_preference_vector(
+            selected_genres=selected_g,
+            genre_weights=raw_weights,
+            genre_basis=basis,
+            normalize=False,
+        )
+        unit_vec = l2_normalize(raw_vec)
+        norm_val = float(np.linalg.norm(raw_vec))
+
+        movie_genre_mat = build_movie_genre_matrix(
+            [list(m.genres or [m.genre]) for m in movies],
+            genre_basis=basis,
+            normalize_rows=True,
+        )
+        eff_vec = unit_vec.copy()
+        if target_uid in r_data.user_index:
+            u_idx = r_data.user_index[target_uid]
+            rated_cols = np.where(r_data.observed_mask[u_idx])[0]
+            rated_vals = r_data.raw_matrix[u_idx, rated_cols]
+            wl_indices = [
+                r_data.movie_index[mid]
+                for mid in (target_pref.watchlist_movie_ids if target_pref else [])
+                if mid in r_data.movie_index
+            ]
+            eff_vec = update_preference_vector_from_interactions(
+                explicit_pref_vector=raw_vec,
+                movie_genre_matrix=movie_genre_mat,
+                rated_movie_indices=rated_cols,
+                rated_scores=rated_vals,
+                watchlist_movie_indices=wl_indices,
+            )
+
+        pref_scores = score_movies_by_preference(eff_vec, movie_genre_mat)
+        ranked_pref_idx = np.argsort(pref_scores)[::-1][:6] if pref_scores.size > 0 else []
+        top_pref_matches = [
+            PreferenceMovieMatchOut(
+                movie_id=movies[int(idx)].id,
+                slug=movies[int(idx)].slug,
+                title=movies[int(idx)].title,
+                genres=list(movies[int(idx)].genres or [movies[int(idx)].genre]),
+                dot_product=round(float(pref_scores[int(idx)]), 4),
+                match_percent=round(float(pref_scores[int(idx)]) * 100.0, 1),
+            )
+            for idx in ranked_pref_idx
+        ]
+        pref_summary_out = PreferenceVectorSummaryOut(
+            target_user_id=target_uid,
+            target_user_name=user_names.get(target_uid),
+            basis=basis,
+            explicit_weights={g: round(float(raw_vec[i]), 2) for i, g in enumerate(basis)},
+            raw_vector=[round(float(v), 4) for v in raw_vec],
+            norm=round(norm_val, 4),
+            unit_vector=[round(float(v), 4) for v in unit_vec],
+            effective_unit_vector=[round(float(v), 4) for v in eff_vec],
+            top_movie_matches=top_pref_matches,
+        )
 
     # 2. User-User Cosine Similarity Matrix & Top Neighbors (Module 3)
     sim_matrix = compute_user_similarity_matrix(r_data, normalization=normalization)
@@ -133,8 +243,8 @@ def get_math_analysis(
             neighbors_out.append(
                 CosineNeighborOut(
                     user_id=item.user_id,
-                    name=neighbor_user.name,
-                    handle=neighbor_user.handle,
+                    name=user_names[item.user_id],
+                    handle=user_handles[item.user_id],
                     similarity=item.similarity,
                     co_rated_movies=item.co_rated_movies,
                 )
@@ -240,8 +350,8 @@ def get_math_analysis(
     svd_users_out = [
         SVDUserProjectionOut(
             user_id=int(p["user_id"]),
-            name=str(p["name"]),
-            handle=users_by_id[int(p["user_id"])].handle,
+            name=user_names[int(p["user_id"])],
+            handle=user_handles[int(p["user_id"])],
             x=float(p["x"]),
             y=float(p["y"]),
         )
@@ -257,6 +367,7 @@ def get_math_analysis(
             eigen_mode=eigen_mode,
             target_user_id=target_uid,
         ),
+        preference_vector=pref_summary_out,
         rating_matrix=RatingMatrixOut(
             users=user_labels,
             movies=movie_labels,
@@ -311,3 +422,117 @@ def get_math_analysis(
     )
     set_cached_math_analysis(cache_key, response_payload)
     return response_payload
+
+
+# ---------------------------------------------------------------------------
+# INTERACTIVE MATHS LAB SANDBOX ENDPOINTS (Isolated from production DB writes)
+# ---------------------------------------------------------------------------
+@router.post(
+    "/experiments/preference-vectors",
+    response_model=ExperimentResponse,
+    summary="Interactive Experiment 1: User Preference Vectors & Dot Product Scoring",
+)
+def experiment_preference_vectors(
+    payload: PreferenceVectorExperimentRequest,
+) -> ExperimentResponse:
+    try:
+        result = run_preference_vector_experiment(
+            genre_weights=payload.genre_weights,
+            compare_weights=payload.compare_weights,
+            simulated_movie_title=payload.simulated_movie_title,
+            simulated_movie_genres=payload.simulated_movie_genres,
+            simulated_rating=payload.simulated_rating,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return ExperimentResponse(experiment="preference_vectors", result=result)
+
+
+@router.post(
+    "/experiments/rating-matrix",
+    response_model=ExperimentResponse,
+    summary="Interactive Experiment 2: User-Movie Rating Matrix & Mean-Centering",
+)
+def experiment_rating_matrix(
+    payload: RatingMatrixExperimentRequest,
+) -> ExperimentResponse:
+    try:
+        result = run_rating_matrix_experiment(
+            users=payload.users,
+            movies=payload.movies,
+            matrix=payload.matrix,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return ExperimentResponse(experiment="rating_matrix", result=result)
+
+
+@router.post(
+    "/experiments/cosine-similarity",
+    response_model=ExperimentResponse,
+    summary="Interactive Experiment 3: Step-by-Step Cosine Similarity Calculator",
+)
+def experiment_cosine_similarity(
+    payload: CosineSimilarityExperimentRequest,
+) -> ExperimentResponse:
+    try:
+        result = run_cosine_similarity_experiment(
+            vector_a=payload.vector_a,
+            vector_b=payload.vector_b,
+            labels=payload.labels,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return ExperimentResponse(experiment="cosine_similarity", result=result)
+
+
+@router.post(
+    "/experiments/matrix-factorization",
+    response_model=ExperimentResponse,
+    summary="Interactive Experiment 4: Regularized SGD Matrix Factorization (R ≈ P · Qᵀ)",
+)
+def experiment_matrix_factorization(
+    payload: MatrixFactorizationExperimentRequest,
+) -> ExperimentResponse:
+    try:
+        result = run_matrix_factorization_experiment(
+            users=payload.users,
+            movies=payload.movies,
+            matrix=payload.matrix,
+            latent_factors=payload.latent_factors,
+            regularization=payload.regularization,
+            epochs=payload.epochs,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return ExperimentResponse(experiment="matrix_factorization", result=result)
+
+
+@router.post(
+    "/experiments/eigenvalues",
+    response_model=ExperimentResponse,
+    summary="Interactive Experiment 5: Eigenvalues, Eigenvectors & Av = λv Verification",
+)
+def experiment_eigenvalues(
+    payload: EigenvalueExperimentRequest,
+) -> ExperimentResponse:
+    try:
+        result = run_eigenvalue_experiment(matrix=payload.matrix)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return ExperimentResponse(experiment="eigenvalues", result=result)
+
+
+@router.post(
+    "/experiments/svd",
+    response_model=ExperimentResponse,
+    summary="Interactive Experiment 6: Truncated SVD (U, Σ, Vᵀ) & Reconstruction Error",
+)
+def experiment_svd(
+    payload: SVDExperimentRequest,
+) -> ExperimentResponse:
+    try:
+        result = run_svd_experiment(matrix=payload.matrix, rank_k=payload.rank_k)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return ExperimentResponse(experiment="svd", result=result)

@@ -177,6 +177,27 @@ class SVDOut(BaseModel):
     user_projections_2d: list[SVDUserProjectionOut]
 
 
+class PreferenceMovieMatchOut(BaseModel):
+    movie_id: int
+    slug: str
+    title: str
+    genres: list[str]
+    dot_product: float
+    match_percent: float
+
+
+class PreferenceVectorSummaryOut(BaseModel):
+    target_user_id: int | None
+    target_user_name: str | None
+    basis: list[str]
+    explicit_weights: dict[str, float]
+    raw_vector: list[float]
+    norm: float
+    unit_vector: list[float]
+    effective_unit_vector: list[float]
+    top_movie_matches: list[PreferenceMovieMatchOut]
+
+
 class MathAnalysisParametersOut(BaseModel):
     latent_factors: int
     regularization: float
@@ -187,6 +208,7 @@ class MathAnalysisParametersOut(BaseModel):
 
 class MathAnalysisResponse(BaseModel):
     parameters: MathAnalysisParametersOut
+    preference_vector: PreferenceVectorSummaryOut | None = None
     rating_matrix: RatingMatrixOut
     user_similarity_matrix: UserSimilarityMatrixOut
     cosine_similarity: CosineSimilarityOut
